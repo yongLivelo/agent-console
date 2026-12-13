@@ -536,11 +536,13 @@ const CLI_KEYS = { 1: "1", 2: "2", 3: "3", Enter: "Enter", Esc: "Escape", Up: "U
 fs.mkdirSync(STATE, { recursive: true, mode: 0o700 });
 const vapidFile = path.join(STATE, "vapid.json");
 const subsFile = path.join(STATE, "subscriptions.json");
-if (!fs.existsSync(vapidFile)) fs.writeFileSync(vapidFile, JSON.stringify(webpush.generateVAPIDKeys()), { mode: 0o600 });
+// written aside, then renamed over: a crash mid-write must not leave a broken file the server can't start with
+const saveJson = (file, data) => (fs.writeFileSync(file + ".tmp", JSON.stringify(data), { mode: 0o600 }), fs.renameSync(file + ".tmp", file));
+if (!fs.existsSync(vapidFile)) saveJson(vapidFile, webpush.generateVAPIDKeys());
 const vapid = JSON.parse(fs.readFileSync(vapidFile, "utf8"));
 webpush.setVapidDetails("mailto:agent-console@localhost", vapid.publicKey, vapid.privateKey);
 let subs = fs.existsSync(subsFile) ? JSON.parse(fs.readFileSync(subsFile, "utf8")) : [];
-const saveSubs = () => fs.writeFileSync(subsFile, JSON.stringify(subs), { mode: 0o600 });
+const saveSubs = () => saveJson(subsFile, subs);
 
 async function push(payload, to = subs) {
   const gone = [];
@@ -836,7 +838,11 @@ async function upgrade(req, socket, head) {
       }
     });
     ws.on("error", () => {}); // a bad or oversized message: the socket closes, and so does the client
-    ws.on("close", () => term.kill()); // detaches this client; the session keeps running
+    // a phone that drops off the network never closes its socket: no pong for 30-60 s ends it
+    let alive = true;
+    ws.on("pong", () => (alive = true));
+    const beat = setInterval(() => (alive ? ((alive = false), ws.ping()) : ws.terminate()), 30000);
+    ws.on("close", () => (clearInterval(beat), term.kill())); // detaches this client; the session keeps running
   });
 }
 
