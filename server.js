@@ -311,7 +311,8 @@ const dirOf = (p) => String(p || "").replace(/\/+$/, "") || "/";
 // sesh's projects (running tmux sessions, sesh.toml, zoxide), one per folder: a running session
 // first, then a configured one (sesh lists them in that order). open = it has a tmux session.
 async function projects() {
-  const { stdout } = await run("sesh", ["list", "-j"], { env: SESH_ENV, maxBuffer: 16 * 1024 * 1024 });
+  // timeout(1): a hung tmux server would leave sesh and its tmux call stuck (see workmuxAgents)
+  const { stdout } = await run("timeout", ["10", "sesh", "list", "-j"], { env: SESH_ENV, maxBuffer: 16 * 1024 * 1024 });
   const byDir = new Map();
   for (const e of JSON.parse(stdout) || []) {
     const dir = e.Path && dirOf(e.Path);
@@ -522,7 +523,8 @@ let pastes = 0;
 async function pasteInto(pane, text) {
   const buffer = `agent-console-${++pastes}`; // its own buffer: two sends at once can't swap texts
   await new Promise((resolve, reject) => {
-    const child = execFile("tmux", ["load-buffer", "-b", buffer, "-"], { env: { ...process.env, TMUX: "" } }, (e) => (e ? reject(e) : resolve()));
+    const child = execFile("tmux", ["load-buffer", "-b", buffer, "-"], { env: { ...process.env, TMUX: "" }, timeout: 10000 }, (e) => (e ? reject(e) : resolve()));
+    child.stdin.on("error", reject); // EPIPE when tmux exits before reading it all: unhandled, it would crash the server
     child.stdin.end(text);
   });
   await tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane);
@@ -546,10 +548,10 @@ webpush.setVapidDetails("mailto:agent-console@localhost", vapid.publicKey, vapid
 let subs = fs.existsSync(subsFile) ? JSON.parse(fs.readFileSync(subsFile, "utf8")) : [];
 const saveSubs = () => saveJson(subsFile, subs);
 
-async function push(payload, to = subs) {
+async function push(payload) {
   const gone = [];
   await Promise.all(
-    to.map((s) =>
+    subs.map((s) =>
       webpush.sendNotification(s, JSON.stringify(payload)).catch((e) => {
         if (e.statusCode === 404 || e.statusCode === 410) gone.push(s.endpoint); // unsubscribed
         else console.error("push:", e.statusCode || e.message);
@@ -566,8 +568,12 @@ async function push(payload, to = subs) {
 // that gets one twice shows it once (the copy replaces it without buzzing).
 const lastStatus = new Map();
 const sentAlerts = new Map();
+let checking = false; // a check can outlast 2 s (a hung tmux): never two at once, nor an old result after a new one
 setInterval(async () => {
+  if (checking) return;
+  checking = true;
   const list = await agents().catch(() => null);
+  checking = false;
   if (!list) return;
   for (const { agent: a, kind } of alertsFor(lastStatus, list, Date.now(), sentAlerts)) {
     const where = path.basename(a.cwd || "");
@@ -791,10 +797,12 @@ async function handle(req, res) {
   }
   if (req.method === "POST" && p === "/api/push/subscribe") {
     const sub = await readJson(req);
-    if (typeof sub?.endpoint !== "string" || !sub.keys) return send(res, 400, { error: "bad subscription" });
+    if (!/^https:\/\//.test(sub?.endpoint) || typeof sub.keys?.p256dh !== "string" || typeof sub.keys?.auth !== "string") return send(res, 400, { error: "bad subscription" });
+    // a test push to only the phone that turned them on; kept only if it gets through, so a broken one never fails every alert
+    const failed = await webpush.sendNotification(sub, JSON.stringify({ title: "Agent Console", body: "Alerts are on", url: "/" })).then(() => null, (e) => e.statusCode || e.message);
+    if (failed) return send(res, 400, { error: `Couldn't send a test alert (${failed})` });
     subs = [...subs.filter((s) => s.endpoint !== sub.endpoint), sub];
     saveSubs();
-    await push({ title: "Agent Console", body: "Alerts are on", url: "/" }, [sub]); // only the phone that turned them on
     return send(res, 200, { ok: true });
   }
   send(res, 404, { error: "not found" });

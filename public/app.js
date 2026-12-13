@@ -21,12 +21,23 @@ async function api(p, body) {
   return data;
 }
 
-// The current view's refresh: one at a time, paused while the app is in the background.
+// The current view's refresh: one at a time (a slow desktop must not pile up requests ahead of your
+// taps), paused while the app is in the background.
 let timer;
 function poll(fn, ms) {
   clearInterval(timer);
-  fn();
-  timer = setInterval(() => document.visibilityState === "visible" && fn(), ms);
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await fn();
+    } finally {
+      running = false;
+    }
+  };
+  tick();
+  timer = setInterval(() => document.visibilityState === "visible" && tick(), ms);
 }
 
 const ICONS = {
@@ -212,7 +223,8 @@ async function alertsCard() {
       if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked: allow them for this site in Chrome's settings");
       const { key } = await api("push/key");
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-      await api("push/subscribe", sub.toJSON());
+      // refused (its test alert failed): drop it here too, or the card stays hidden and you can't retry
+      await api("push/subscribe", sub.toJSON()).catch(async (e) => (await sub.unsubscribe().catch(() => {}), Promise.reject(e)));
       box.innerHTML = "";
       toast("Phone alerts are on");
     } catch (e) {
