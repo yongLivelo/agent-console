@@ -610,6 +610,7 @@ function send(res, status, body) {
 function readJson(req) {
   return new Promise((resolve, reject) => {
     let data = "";
+    req.setEncoding("utf8"); // a character split across two chunks stays whole
     req.on("data", (c) => {
       data += c;
       if (data.length > 256 * 1024) req.destroy(), reject(new Error("too large"));
@@ -805,11 +806,12 @@ const server = http.createServer((req, res) => {
 // ---- Terminal: a tmux client attached to an existing session, over a WebSocket ----
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
-server.on("upgrade", async (req, socket, head) => {
+server.on("upgrade", (req, socket, head) => upgrade(req, socket, head).catch(() => socket.destroy())); // a bad URL must not crash the server
+async function upgrade(req, socket, head) {
+  if (!allowed(req.headers, PORT)) return socket.destroy();
   const url = new URL(req.url, "http://x");
   const session = url.searchParams.get("session");
-  const known = (await sessions()).some((s) => s.name === session);
-  if (url.pathname !== "/term" || !allowed(req.headers, PORT) || !known) return socket.destroy();
+  if (url.pathname !== "/term" || !(await sessions()).some((s) => s.name === session)) return socket.destroy();
   wss.handleUpgrade(req, socket, head, (ws) => {
     const size = (v, d) => Math.min(Math.max(Number(v) || d, 10), 500);
     const term = pty.spawn("tmux", ["attach-session", "-t", `=${session}`], {
@@ -829,11 +831,15 @@ server.on("upgrade", async (req, socket, head) => {
         return;
       }
       if (msg.t === "in" && typeof msg.d === "string") term.write(msg.d);
-      if (msg.t === "resize") term.resize(size(msg.cols, 80), size(msg.rows, 24));
+      if (msg.t === "resize") {
+        try {
+          term.resize(size(msg.cols, 80), size(msg.rows, 24));
+        } catch {} // tmux attach already exited (EBADF); the socket is closing
+      }
     });
     ws.on("error", () => {}); // a bad or oversized message: the socket closes, and so does the client
     ws.on("close", () => term.kill()); // detaches this client; the session keeps running
   });
-});
+}
 
 server.listen(PORT, "127.0.0.1", () => console.log(`agent-console on http://127.0.0.1:${PORT}`));

@@ -1057,7 +1057,7 @@ async function attachTerm(el, session) {
 }
 
 // The Terminal tab: one terminal kept across visits, a tmux client of the chosen session.
-let term, fit, ws, termSession, ctrlArmed = false;
+let term, fit, ws, termSession, ctrlArmed = false, noSessions = false;
 const send = (d) => sendTo(ws, { t: "in", d });
 
 function connect() {
@@ -1113,7 +1113,12 @@ async function termView() {
   const refresh = async () => {
     if (!document.getElementById("chips")) return;
     const list = await api("tmux").catch(() => []);
-    if (!list.length) return term.write("\r\nNo tmux sessions on the desktop.\r\n");
+    if (!list.length) {
+      if (!noSessions) term.write("\r\nNo tmux sessions on the desktop.\r\n"); // once, not every poll
+      noSessions = true;
+      return;
+    }
+    noSessions = false;
     if (!list.some((s) => s.name === termSession)) termSession = list[0].name;
     sel.innerHTML = list.map((s) => `<option${s.name === termSession ? " selected" : ""}>${esc(s.name)}</option>`).join("");
     const s = list.find((x) => x.name === termSession);
