@@ -1120,12 +1120,13 @@ async function termView() {
     }
     noSessions = false;
     if (!list.some((s) => s.name === termSession)) termSession = list[0].name;
-    sel.innerHTML = list.map((s) => `<option${s.name === termSession ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+    const opts = list.map((s) => `<option${s.name === termSession ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+    if (sel.dataset.opts !== opts) sel.innerHTML = sel.dataset.opts = opts; // a rebuild every poll would close it while you pick
     const s = list.find((x) => x.name === termSession);
     document.getElementById("chips").innerHTML = s.windows
       .map((w) => `<button class="chip-btn${w.active ? " on" : ""}" data-i="${w.index}" aria-pressed="${w.active}">${w.index} ${esc(w.name)}</button>`)
       .join("");
-    document.querySelectorAll(".chip-btn").forEach((c) => (c.onclick = () => api("tmux/select", { session: termSession, index: Number(c.dataset.i) }).then(refresh)));
+    document.querySelectorAll(".chip-btn").forEach((c) => (c.onclick = () => api("tmux/select", { session: termSession, index: Number(c.dataset.i) }).then(refresh, (e) => toast(e.message, { error: true }))));
     return true;
   };
   sel.onchange = () => ((termSession = sel.value), connect(), refresh());

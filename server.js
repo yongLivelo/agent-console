@@ -357,7 +357,8 @@ const KINDS = { claude: ["claude_code", "Claude Code"], opencode: ["opencode", "
 
 async function workmuxAgents() {
   try {
-    const { stdout } = await run("workmux", ["status", "--all", "--json"], { env: { ...process.env, TMUX: "" } });
+    // timeout(1), not execFile's: it kills workmux's own tmux calls too, which a hung tmux server would leave stuck
+    const { stdout } = await run("timeout", ["10", "workmux", "status", "--all", "--json"], { env: { ...process.env, TMUX: "" } });
     return JSON.parse(stdout).agents || [];
   } catch {
     return [];
@@ -475,8 +476,9 @@ function parseId(id) {
 
 // ---- tmux ----
 
+// timeout: a hung tmux server must not leave a new stuck child behind on every 2 s alert check
 async function tmux(...args) {
-  const { stdout } = await run("tmux", args, { env: { ...process.env, TMUX: "" } });
+  const { stdout } = await run("tmux", args, { env: { ...process.env, TMUX: "" }, timeout: 10000 });
   return stdout.trim();
 }
 
