@@ -1093,7 +1093,7 @@ async function termView() {
   const el = document.getElementById("term");
   if (!term) {
     await fontsReady();
-    if (!document.getElementById("term")) return; // left the tab meanwhile
+    if (!el.isConnected) return; // left the tab meanwhile (or left and came back: that visit opens it)
     term = new Terminal(TERM_OPTS);
     fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
@@ -1123,8 +1123,8 @@ async function termView() {
 
   const sel = document.getElementById("session");
   const refresh = async () => {
-    if (!document.getElementById("chips")) return;
     const list = await api("tmux").catch(() => []);
+    if (!sel.isConnected) return; // left the tab meanwhile
     if (!list.length) {
       if (!noSessions) term.write("\r\nNo tmux sessions on the desktop.\r\n"); // once, not every poll
       noSessions = true;
@@ -1148,9 +1148,9 @@ async function termView() {
       termSession = null;
       if (await refresh()) connect();
     });
-  if (await refresh()) {
-    if (ws?.readyState !== 1 || new URL(ws.url).searchParams.get("session") !== termSession) connect();
-  }
+  const listed = await refresh();
+  if (!el.isConnected) return; // left the tab meanwhile: the next view's poll must stay
+  if (listed && (ws?.readyState !== 1 || new URL(ws.url).searchParams.get("session") !== termSession)) connect();
   poll(refresh, 3000);
 }
 

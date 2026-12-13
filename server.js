@@ -370,7 +370,7 @@ const statusOf = (s) => (s === "working" || s === "waiting" ? s : "done");
 
 function toCli(a) {
   const [adapter, agent] = KINDS[a.agent_kind] || [a.agent_kind, a.agent_kind];
-  const title = cliTitle(a.pane_title ?? a.title, a.saved_title, [agent, adapter, CLIS[adapter]?.[0]], os.hostname());
+  const title = cliTitle(a.pane_title, a.saved_title, [agent, adapter, CLIS[adapter]?.[0]], os.hostname());
   return { kind: "cli", id: "p" + a.pane_id.slice(1), pane: a.pane_id, adapter, agent, title, cwd: a.workdir, status: statusOf(a.status) };
 }
 
@@ -581,7 +581,7 @@ setInterval(async () => {
     if (kind === "waiting") Object.assign(msg, { title: `${a.agent} needs you · ${where}`, body: a.title || "Waiting for your answer" });
     else Object.assign(msg, { title: `${a.agent} finished · ${where}`, body: a.title || "Turn finished" });
     console.log(`alert: ${kind} ${a.id} ${a.agent} · ${where} · ${a.title || ""}`);
-    push(msg);
+    push(msg).catch((e) => console.error("push:", e.message)); // unhandled, a failed save would crash the server
   }
 }, 2000);
 
