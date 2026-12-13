@@ -1,0 +1,15 @@
+# Agent Console as a user service, started at login.
+# Install: systemctl --user link ~/Projects/agent-console/agent-console.service
+#          systemctl --user enable --now agent-console
+# `tailscale serve --bg 7681` is set once and kept by Tailscale across reboots.
+[Unit]
+Description=Agent Console (phone app for the AI agents)
+
+[Service]
+WorkingDirectory=%h/Projects/agent-console
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

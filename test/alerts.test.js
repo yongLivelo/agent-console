@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { alertsFor } from "../alerts.js";
+
+const kinds = (alerts) => alerts.map((a) => `${a.agent.id} ${a.kind}`);
+
+test("needs you when an agent starts waiting, finished when it goes done", () => {
+  const last = new Map();
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "a", status: "working" }], 0)), []);
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "a", status: "waiting" }], 2000)), ["a waiting"]);
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "a", status: "waiting" }], 4000)), []);
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "a", status: "done" }], 6000)), ["a done"]);
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "a", status: "done" }], 8000)), []);
+});
+
+test("nothing for agents already there when the server starts", () => {
+  assert.deepEqual(kinds(alertsFor(new Map(), [{ id: "a", status: "waiting" }, { id: "b", status: "done" }], 0)), []);
+});
+
+test("the same alert again within 20 s is dropped; a Neovim's popup is one 'needs you'", () => {
+  const last = new Map();
+  const sent = new Map();
+  const nv = (id, status) => ({ id, status, kind: "nvim" });
+  alertsFor(last, [nv("9-1", "working"), nv("9-2", "working")], 0, sent);
+  // one popup makes both busy chats of Neovim 9 wait: one alert
+  assert.deepEqual(kinds(alertsFor(last, [nv("9-1", "waiting"), nv("9-2", "waiting")], 2000, sent)), ["9-1 waiting"]);
+  // the next part of the question, a check caught between the two: no second alert
+  alertsFor(last, [nv("9-1", "working"), nv("9-2", "working")], 4000, sent);
+  assert.deepEqual(kinds(alertsFor(last, [nv("9-1", "waiting"), nv("9-2", "working")], 6000, sent)), []);
+  // each chat finishing is its own alert, and a flicker back to done right after is not
+  assert.deepEqual(kinds(alertsFor(last, [nv("9-1", "done"), nv("9-2", "done")], 8000, sent)), ["9-1 done", "9-2 done"]);
+  alertsFor(last, [nv("9-1", "working"), nv("9-2", "done")], 10000, sent);
+  assert.deepEqual(kinds(alertsFor(last, [nv("9-1", "done"), nv("9-2", "done")], 12000, sent)), []);
+  // later on, a new question alerts again
+  alertsFor(last, [nv("9-1", "working"), nv("9-2", "done")], 30000, sent);
+  assert.deepEqual(kinds(alertsFor(last, [nv("9-1", "waiting"), nv("9-2", "done")], 32000, sent)), ["9-1 waiting"]);
+});
+
+test("a missed check keeps the status; a minute away forgets it", () => {
+  const last = new Map();
+  alertsFor(last, [{ id: "chat", status: "working" }, { id: "p5", status: "working" }], 0);
+  alertsFor(last, [{ id: "p5", status: "working" }], 2000); // the chat's Neovim was busy
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "chat", status: "done" }], 4000)), ["chat done"]);
+  alertsFor(last, [], 70000); // tmux restarted: p5 gone for over a minute
+  assert.deepEqual(kinds(alertsFor(last, [{ id: "p5", status: "done" }], 72000)), []); // a new CLI reuses %5
+});
