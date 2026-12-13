@@ -104,7 +104,10 @@ when several run; each is named by its folder and tmux session):
 
 - **Every agent's sessions** for that folder, newest first, the ones started in the CLIs too,
   except those open as a Neovim chat: they are in the running list above (with their **⋯**). A
-  **Terminal** chip marks a session open in a CLI.
+  **Terminal** chip marks a session open in a CLI, an **Outside tmux** chip one open in a CLI
+  outside tmux (a plain terminal window): the phone can't show that one, only close it to open the
+  session as a chat, in a tmux terminal, or delete it. Claude Code and agy only: an OpenCode CLI
+  outside tmux isn't recognised.
 - **All projects** (last in the Neovim picker): every open project's sessions in one list, newest
   first, each row naming its project; its actions run in that project's Neovim. No New there:
   pick a project for that.

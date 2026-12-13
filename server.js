@@ -225,8 +225,8 @@ const CLIS = {
   agy: ["agy", (id) => ["--conversation", id]],
 };
 
-// Which of these sessions ({ agent, sessionId, title }) run in an agent CLI in tmux: sessionId ->
-// { pane: the CLI view's id ("p12"), pid: the CLI's process }. A pane the phone started carries
+// Which of these sessions ({ agent, sessionId, title }) run in an agent CLI: sessionId ->
+// { pane: the CLI view's id ("p12"), or null for a CLI outside tmux; pid: the CLI's process }. A pane the phone started carries
 // @agent_session. Other CLIs leave traces: Claude Code writes ~/.claude/sessions/<pid>.json, agy
 // keeps conversations/<id>.db open (any CLI holding a file named after its session shows in
 // /proc/<pid>/fd), and OpenCode, which leaves neither, is matched by its pane title.
@@ -234,7 +234,7 @@ const CLIS = {
 // session open; check what it leaves once it is logged in.
 async function cliSessions(sessions) {
   const map = new Map();
-  for (const p of await cliPanes()) {
+  for (const p of [...(await cliPanes()), ...(await outsideClis())]) {
     const mine = sessions.filter((x) => x.agent === KINDS[p.kind][0]);
     let found = p.session ? [p.session] : [];
     if (!found.length && mine.length) {
@@ -248,7 +248,7 @@ async function cliSessions(sessions) {
       const title = !found.length && p.kind === "opencode" && cliTitle(p.pane_title, "", KINDS.opencode, os.hostname());
       if (title) found = mine.filter((x) => x.title === title).map((x) => x.sessionId);
     }
-    for (const id of found) map.set(id, { pane: "p" + p.pane_id.slice(1), pid: p.cli });
+    for (const id of found) map.set(id, { pane: p.pane_id ? "p" + p.pane_id.slice(1) : null, pid: p.cli });
   }
   return map;
 }
@@ -378,18 +378,10 @@ async function cliAgents(wm) {
 // tmux panes running an agent CLI: { pane_id, workdir, session (@agent_session), saved_title,
 // pane_title, kind (its command), cli (its pid), procs (it and the processes under it) }.
 async function cliPanes() {
-  const [panes, ps] = await Promise.all([
+  const [panes, { children, comms, tree }] = await Promise.all([
     tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{pane_title}").catch(() => ""),
-    run("ps", ["-eo", "pid=,ppid=,comm="]).then((r) => r.stdout, () => ""),
+    psTable(),
   ]);
-  const children = new Map();
-  const comms = new Map();
-  for (const line of ps.split("\n")) {
-    const [pid, ppid, comm] = line.trim().split(/\s+/);
-    if (!children.has(ppid)) children.set(ppid, []);
-    children.get(ppid).push({ pid, comm });
-    comms.set(pid, comm);
-  }
   // the CLI under a pane's shell, maybe behind a launcher (node, fish -c); a few levels deep is enough.
   // Never inside Neovim: the agents its chats start are not CLIs you typed into.
   const cliUnder = (pid, depth = 0) => {
@@ -400,7 +392,6 @@ async function cliPanes() {
       if (found) return found;
     }
   };
-  const tree = (pid) => [Number(pid), ...(children.get(pid) || []).flatMap((c) => tree(c.pid))];
   const once = new Set(); // grouped sessions list a pane once per session
   return panes
     .split("\n")
@@ -412,6 +403,35 @@ async function cliPanes() {
       // pane_title last: a title may hold a tab
       return cli ? [{ pane_id, workdir, session, saved_title, pane_title: title.join("\t"), kind: cli.comm, cli: Number(cli.pid), procs: tree(cli.pid) }] : [];
     });
+}
+
+// The process table: children (ppid -> [{ pid, comm }]), comms (pid -> comm), parents (pid ->
+// ppid), and tree(pid): it and every process under it.
+async function psTable() {
+  const ps = await run("ps", ["-eo", "pid=,ppid=,comm="]).then((r) => r.stdout, () => "");
+  const children = new Map();
+  const comms = new Map();
+  const parents = new Map();
+  for (const line of ps.split("\n")) {
+    const [pid, ppid, comm] = line.trim().split(/\s+/);
+    if (!children.has(ppid)) children.set(ppid, []);
+    children.get(ppid).push({ pid, comm });
+    comms.set(pid, comm);
+    parents.set(pid, ppid);
+  }
+  const tree = (pid) => [Number(pid), ...(children.get(pid) || []).flatMap((c) => tree(c.pid))];
+  return { children, comms, parents, tree };
+}
+
+// Agent CLIs outside tmux (a plain terminal window): { kind, cli, procs }, as cliPanes has them.
+// Not under tmux, Neovim (its chats' agents) or another CLI (its own helpers).
+async function outsideClis() {
+  const { comms, parents, tree } = await psTable();
+  const inside = (pid) => {
+    for (let p = parents.get(pid); p && p !== "0"; p = parents.get(p)) if (comms.get(p) === "nvim" || comms.get(p)?.startsWith("tmux") || Object.hasOwn(KINDS, comms.get(p))) return true;
+    return false;
+  };
+  return [...comms].filter(([pid, comm]) => Object.hasOwn(KINDS, comm) && !inside(pid)).map(([pid, comm]) => ({ kind: comm, cli: Number(pid), procs: tree(pid) }));
 }
 
 async function cliAgent(id) {
@@ -630,7 +650,7 @@ async function handle(req, res) {
       // an empty Lua table arrives as {}, not []
       const listed = Object.values(list.sessions);
       const terms = await cliSessions(listed);
-      const sessions = listed.map((x) => ({ ...x, pane: terms.get(x.sessionId)?.pane ?? null }));
+      const sessions = listed.map((x) => ({ ...x, pane: terms.get(x.sessionId)?.pane ?? null, outside: terms.get(x.sessionId)?.pane === null }));
       return send(res, 200, { ...list, agents: Object.values(list.agents), sessions, terminal: Object.keys(CLIS) });
     }
     if (req.method !== "POST") return send(res, 405, { error: "method" });
@@ -654,9 +674,11 @@ async function handle(req, res) {
     if (!SESSION_ID.test(sessionId ?? "") || typeof title !== "string") return send(res, 400, { error: "bad session" });
     // open in a CLI: refused, or with close the CLI is quit first (two agents on one session mix it up)
     const term = (await cliSessions([{ agent, sessionId, title }])).get(sessionId);
-    if (where === "terminal") return send(res, 200, term ? { result: "ok", pane: term.pane } : await inTerminal(pid, agent, sessionId, close === true, title.slice(0, 500)));
+    if (where === "terminal" && term?.pane) return send(res, 200, { result: "ok", pane: term.pane });
+    // pane null: the CLI runs outside tmux, so the phone can't show it, only close it
     if (term && close !== true) return send(res, 200, { result: "in_terminal", pane: term.pane });
     if (term && !(await stopCli(term.pid))) return send(res, 200, { result: "cli_stays", pane: term.pane });
+    if (where === "terminal") return send(res, 200, await inTerminal(pid, agent, sessionId, close === true, title.slice(0, 500)));
     if (s[2] === "delete") return send(res, 200, await nvimJob(pid, SESSIONS.DELETE, [agent, sessionId], 30000));
     return send(res, 200, withChat(pid, await nvimJob(pid, SESSIONS.OPEN, [agent, sessionId, title.slice(0, 500)])));
   }

@@ -625,7 +625,8 @@ function sessionsSection() {
     newBtn.disabled = !d.agents.length;
     const row = (x, i) => {
       const [code, color] = badge(x.agent, x.label);
-      const [label, cls, scolor] = x.pane ? ["Terminal", "term", "var(--cyan)"] : []; // open chats are in the running list
+      // open chats are in the running list
+      const [label, cls, scolor] = x.pane ? ["Terminal", "term", "var(--cyan)"] : x.outside ? ["Outside tmux", "waiting", "var(--yellow)"] : [];
       return `<button type="button" class="row" data-i="${i}" style="--status:${scolor || "transparent"}">
         <span class="badge" style="color:${color}">${esc(code)}</span>
         <span class="body"><span class="name">${esc(x.title || "Untitled")}</span>
@@ -651,14 +652,15 @@ function sessionsSection() {
       const r = await api(`nvim/${pid}/${path}`, body);
       if (r.result === "ok" && done) return done(r);
       if (r.result === "ok" || (r.result === "timeout" && r.chat)) return void (location.hash = "#chat/" + (r.chat || r.pane));
-      if (r.result === "in_terminal" && r.pane)
+      // no pane: its CLI runs outside tmux, so there's nothing to show, only to close
+      if (r.result === "in_terminal")
         return sheet({
-          title: "Open in a terminal",
-          text: `Close its CLI and ${path === "delete" ? "delete the session" : "open the session as a Neovim chat"}? A turn in progress stops.`,
+          title: r.pane ? "Open in a terminal" : "Running outside tmux",
+          text: `Close its CLI and ${path === "delete" ? "delete the session" : where === "terminal" ? "open the session in a terminal" : "open the session as a Neovim chat"}? A turn in progress stops.`,
           actions: [
             { label: path === "delete" ? "Close the CLI and delete" : "Close the CLI and open", kind: path === "delete" ? "danger" : "primary", run: () => act(path, { ...body, close: true }, { done, where, pid }) },
-            { label: "Show terminal", run: () => (location.hash = "#chat/" + r.pane) },
-          ],
+            r.pane && { label: "Show terminal", run: () => (location.hash = "#chat/" + r.pane) },
+          ].filter(Boolean),
         });
       if (r.result === "in_neovim")
         return sheet({
@@ -689,12 +691,24 @@ function sessionsSection() {
     const deletable = x.deletable ?? data.agents.find((a) => a.name === x.agent)?.deletable;
     const remove = (close) =>
       act("delete", { agent: x.agent, sessionId: x.sessionId, title: x.title, close }, { pid, done: () => (toast("Deleted"), loadSessions()) });
-    if (x.pane)
+    const inTmux = data.terminal.includes(x.agent) && nvimList.find((n) => n.pid === pid)?.pane;
+    if (x.pane || x.outside)
       return sheet({
         title: x.title || "Untitled",
-        text: `${meta} · open in a terminal`,
+        text: `${meta} · ${x.pane ? "open in a terminal" : "running in a terminal outside tmux"}`,
         actions: [
-          { label: "Show terminal", kind: "primary", run: () => (location.hash = "#chat/" + x.pane) },
+          x.pane && { label: "Show terminal", kind: "primary", run: () => (location.hash = "#chat/" + x.pane) },
+          // outside tmux the phone can't show it: resume it in tmux instead
+          x.outside && inTmux && {
+            label: "Open in terminal",
+            kind: "primary",
+            run: () =>
+              sheet({
+                title: "Close the CLI?",
+                text: "Its CLI outside tmux is closed so the session can resume in a tmux window. A turn in progress stops.",
+                actions: [{ label: "Close the CLI and open", kind: "primary", run: () => act("open", { agent: x.agent, sessionId: x.sessionId, title: x.title, where: "terminal", close: true }, { where: "terminal", pid }) }],
+              }),
+          },
           {
             label: "Open as a Neovim chat",
             run: () =>
@@ -717,7 +731,7 @@ function sessionsSection() {
         ].filter(Boolean),
       });
     const actions = [{ label: "Open chat", kind: "primary", run: () => open("nvim") }];
-    if (data.terminal.includes(x.agent) && nvimList.find((n) => n.pid === pid)?.pane) actions.push({ label: "Open in terminal", run: () => open("terminal") });
+    if (inTmux) actions.push({ label: "Open in terminal", run: () => open("terminal") });
     if (deletable) actions.push({
       label: "Delete…",
       kind: "danger",
