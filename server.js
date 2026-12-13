@@ -542,10 +542,10 @@ webpush.setVapidDetails("mailto:agent-console@localhost", vapid.publicKey, vapid
 let subs = fs.existsSync(subsFile) ? JSON.parse(fs.readFileSync(subsFile, "utf8")) : [];
 const saveSubs = () => fs.writeFileSync(subsFile, JSON.stringify(subs), { mode: 0o600 });
 
-async function push(payload) {
+async function push(payload, to = subs) {
   const gone = [];
   await Promise.all(
-    subs.map((s) =>
+    to.map((s) =>
       webpush.sendNotification(s, JSON.stringify(payload)).catch((e) => {
         if (e.statusCode === 404 || e.statusCode === 410) gone.push(s.endpoint); // unsubscribed
         else console.error("push:", e.statusCode || e.message);
@@ -790,7 +790,7 @@ async function handle(req, res) {
     if (typeof sub?.endpoint !== "string" || !sub.keys) return send(res, 400, { error: "bad subscription" });
     subs = [...subs.filter((s) => s.endpoint !== sub.endpoint), sub];
     saveSubs();
-    await push({ title: "Agent Console", body: "Alerts are on", url: "/" });
+    await push({ title: "Agent Console", body: "Alerts are on", url: "/" }, [sub]); // only the phone that turned them on
     return send(res, 200, { ok: true });
   }
   send(res, 404, { error: "not found" });
@@ -824,7 +824,7 @@ async function upgrade(req, socket, head) {
     ws.on("message", (raw) => {
       let msg;
       try {
-        msg = JSON.parse(raw);
+        msg = JSON.parse(raw) ?? {}; // "null" is valid JSON: reading .t from it would crash the server
       } catch {
         return;
       }
