@@ -345,7 +345,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | File | What |
 | --- | --- |
 | `server.js` | the server: static files, the API, terminals, alerts |
-| `guard.js` | which requests are allowed (Host/Origin) |
+| `guard.js` | which requests are allowed (Host/Origin), and which agent names and session ids reach a CLI |
 | `files.js` | `@` file matching |
 | `alerts.js` | which status changes send an alert |
 | `titles.js` | a CLI's session name from its pane title |
@@ -393,7 +393,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 npm test
 ```
 
-`test/guard.test.js` checks which requests are allowed, `test/md.test.js` that nothing in an agent's
+`test/guard.test.js` checks which requests are allowed and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/files.test.js` the `@` file matching, `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed

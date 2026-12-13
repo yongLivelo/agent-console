@@ -1136,7 +1136,7 @@ async function termView() {
       if (await refresh()) connect();
     });
   if (await refresh()) {
-    if (ws?.readyState !== 1 || !ws.url.includes(`session=${encodeURIComponent(termSession)}`)) connect();
+    if (ws?.readyState !== 1 || new URL(ws.url).searchParams.get("session") !== termSession) connect();
   }
   poll(refresh, 3000);
 }

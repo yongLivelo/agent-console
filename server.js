@@ -14,7 +14,7 @@ import { WebSocketServer } from "ws";
 import pty from "node-pty";
 import * as webpush from "web-push";
 import { encode, decodeMultiStream } from "@msgpack/msgpack";
-import { allowed } from "./guard.js";
+import { allowed, AGENT_NAME, SESSION_ID } from "./guard.js";
 import { matchFiles } from "./files.js";
 import { alertsFor } from "./alerts.js";
 import { cliTitle } from "./titles.js";
@@ -350,8 +350,6 @@ async function openProject(name) {
 }
 
 const withChat = (pid, r) => (r?.bufnr != null ? { ...r, chat: `${pid}-${r.bufnr}` } : r);
-const AGENT_NAME = /^[\w-]{1,64}$/;
-const SESSION_ID = /^[A-Za-z0-9][\w.:-]{0,199}$/; // never a flag to the CLI it is passed to
 
 // ---- workmux: its hooks report every agent CLI in tmux (claude, opencode, codex, agy) ----
 
@@ -526,7 +524,7 @@ async function pasteInto(pane, text) {
     child.stdin.end(text);
   });
   await tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane);
-  await new Promise((r) => setTimeout(r, 150)); // let the CLI take the paste before Enter
+  await sleep(150); // let the CLI take the paste before Enter
   await tmux("send-keys", "-t", pane, "Enter");
 }
 
@@ -737,7 +735,7 @@ async function handle(req, res) {
       if (typeof name !== "string" || !name) return send(res, 400, { error: "no command" });
       const result = await nvimLua(id.pid, SLASH, [id.bufnr, name]);
       if (result !== "ok") return send(res, 200, { result });
-      await new Promise((r) => setTimeout(r, 400)); // the command runs right after SLASH returns
+      await sleep(400); // the command runs right after SLASH returns
       return send(res, 200, { result, ...(await nvimLua(id.pid, SLASH_RESULT, [id.bufnr])) });
     }
     if (m[2] === "answer") {
