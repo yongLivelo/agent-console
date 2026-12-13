@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import pty from "node-pty";
@@ -639,11 +640,11 @@ async function handle(req, res) {
   if (req.method === "GET" && STATIC[p]) {
     const file = path.resolve(ROOT, STATIC[p]);
     const stream = fs.createReadStream(file);
-    stream.on("error", () => send(res, 404, { error: "not found" }));
+    stream.on("error", () => res.headersSent || send(res, 404, { error: "not found" }));
     stream.on("open", () => {
       const cache = p.startsWith("/fonts/") ? "max-age=604800" : "no-cache";
       res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Cache-Control": cache });
-      stream.pipe(res);
+      pipeline(stream, res, () => {}); // not pipe(): a phone that drops the download would leave the file open
     });
     return;
   }
