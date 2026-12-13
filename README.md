@@ -112,7 +112,8 @@ when several run; each is named by its folder and tmux session):
   first, each row naming its project; its actions run in that project's Neovim. No New there:
   pick a project for that.
 - The bin next to the Neovim picker kills that Neovim's tmux session, with the same confirm as the
-  Terminal tab's (disabled for a Neovim outside tmux).
+  Terminal tab's. A Neovim outside tmux (a plain terminal window) has none: the bin quits that
+  Neovim instead, after a confirm, and refuses while a file in it has unsaved changes.
 - Tap a session for its actions:
   - **Open chat** (the default): the session becomes that Neovim's chat, in the background, and
     the app opens it. One chat per Neovim: it replaces the chat there (whose session stays with its

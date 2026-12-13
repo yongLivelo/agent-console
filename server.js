@@ -202,6 +202,16 @@ async function nvimJob(pid, code, args, ms = 20000) {
   return { result: "timeout", ...r.info };
 }
 
+// Quit unless a file has unsaved changes (then: their names); scheduled so the answer goes out first.
+const NVIM_QUIT = `
+local unsaved = {}
+for _, b in ipairs(vim.fn.getbufinfo({ bufmodified = 1 })) do
+  if vim.bo[b.bufnr].buftype == "" then table.insert(unsaved, b.name ~= "" and vim.fn.fnamemodify(b.name, ":~") or "[No Name]") end
+end
+if #unsaved > 0 then return { result = "unsaved", files = unsaved } end
+vim.schedule(function() pcall(vim.cmd, "qa") end)
+return { result = "ok" }`;
+
 // The Neovims whose sessions the phone can manage: those running codecompanion-agents.nvim (a
 // Neovim started with your config), most chats first.
 const NVIM_INFO = `
@@ -637,6 +647,18 @@ async function handle(req, res) {
     const { name } = await readJson(req);
     if (typeof name !== "string" || !name) return send(res, 400, { error: "no project" });
     return send(res, 200, await openProject(name));
+  }
+
+  // Quit a Neovim (the bin's job for one outside tmux, which has no session to kill); refused
+  // while a file has unsaved changes
+  const q = req.method === "POST" && /^\/api\/nvim\/(\d+)\/quit$/.exec(p);
+  if (q) {
+    if (!(await nvimPids()).includes(q[1])) return send(res, 404, { error: "Neovim closed" });
+    const r = await nvimLua(q[1], NVIM_QUIT).catch(() => ({ result: "error" }));
+    console.log(`session: quit-nvim ${q[1]} -> ${JSON.stringify(r)}`);
+    if (r?.result !== "ok") return send(res, 200, r);
+    for (const end = Date.now() + 3000; Date.now() < end; await sleep(200)) if (!fs.existsSync(`/proc/${q[1]}`)) return send(res, 200, { result: "ok" });
+    return send(res, 200, { result: "nvim_stays" });
   }
 
   // Sessions of one Neovim's project (sessions.js); answers carry { result }, "ok" or what went wrong

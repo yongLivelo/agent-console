@@ -518,6 +518,7 @@ async function openInTerminal(focusPath) {
 
 // What a { result } from the sessions API means, when it isn't "ok"
 const RESULTS = {
+  nvim_stays: "Neovim didn't quit: close it on the desktop",
   no_plugin: "codecompanion-agents.nvim isn't loaded in that Neovim",
   unknown_project: "sesh doesn't list that project anymore",
   plugin_changed: "codecompanion-agents.nvim changed: agent-console's sessions need an update",
@@ -560,7 +561,11 @@ function sessionsSection() {
 
   const empty = (text, hint = "") => `<div class="empty">${icon("history")}<p>${esc(text)}</p>${hint ? `<p class="hint">${hint}</p>` : ""}</div>`;
   const current = () => nvimList.find((n) => n.pid === sessionsPid);
-  const syncKill = () => (killBtn.disabled = !current()?.session); // a Neovim outside tmux has none
+  // a Neovim outside tmux has no session to kill: the bin quits that Neovim instead
+  const syncKill = () => {
+    killBtn.disabled = !current();
+    killBtn.setAttribute("aria-label", current() && !current().session ? "Quit this Neovim" : "Kill this Neovim's tmux session");
+  };
 
   async function loadNvims() {
     const list = await api("nvims").catch(() => null);
@@ -855,7 +860,30 @@ function sessionsSection() {
   }
 
   sel.onchange = () => ((sessionsPid = sel.value), syncKill(), loadSessions());
-  killBtn.onclick = () => current()?.session && killSheet(current().session, () => here() && loadNvims());
+  killBtn.onclick = () => {
+    const n = current();
+    if (!n) return;
+    if (n.session) return killSheet(n.session, () => here() && loadNvims());
+    sheet({
+      title: `Quit Neovim in ${base(n.cwd)}?`,
+      text: "It runs outside tmux, so there's no session to kill: this quits that Neovim, on the desktop too, and any :terminal shells in it. Its chats' sessions stay with their agents. Refused while a file has unsaved changes.",
+      actions: [
+        {
+          label: "Quit Neovim",
+          kind: "danger",
+          run: () =>
+            api(`nvim/${n.pid}/quit`, {})
+              .then((r) => {
+                if (r.result === "unsaved") throw new Error(`Unsaved changes: ${r.files.join(", ")}`);
+                if (r.result !== "ok") throw new Error(resultText(r));
+                toast(`Quit Neovim in ${base(n.cwd)}`);
+                if (here()) loadNvims();
+              })
+              .catch((e) => toast(e.message === "Neovim closed" ? "That Neovim was closed" : e.message, { error: true })),
+        },
+      ],
+    });
+  };
   refreshBtn.onclick = () => !refreshBtn.classList.contains("busy") && loadNvims();
   newBtn.onclick = () => data && newSheet();
   projBtn.onclick = projectSheet;
