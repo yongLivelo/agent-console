@@ -79,8 +79,8 @@ One tab for the agents running now and the sessions you can open (below them, se
   with several parts comes one card at a time, as in Neovim. A long question shows in full. The
   "view the diff" choice of an approval is left out (it only works at the desk).
 - **Queue a message while the agent works**: it is sent when the turn ends, as a prompt sent in
-  Neovim during a turn is (CodeCompanion's queue). It shows over the message box until then, and in
-  Neovim's prompt bar.
+  Neovim during a turn is (CodeCompanion's queue). Every queued message, sent from here or typed
+  in Neovim, shows over the message box until then, and in Neovim's prompt bar.
 - A status bar: **working** (with Stop, which interrupts the agent like `Esc Esc`) or **needs you**
   (with Answer, which jumps to the card; with no card, it opens the Terminal tab on that Neovim).
 - The terminal button in the header opens that Neovim in the Terminal tab.

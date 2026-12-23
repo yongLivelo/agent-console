@@ -433,9 +433,12 @@ function chatView(id) {
       box.placeholder = c.working ? "Queue a message for when it finishes…" : "Message the agent…";
       const queued = document.getElementById("queued");
       queued.hidden = !c.queued;
-      if (c.queued && queued.dataset.text !== c.queued) {
-        queued.dataset.text = c.queued;
-        queued.innerHTML = `<span class="queued-label">Queued, sent when ${esc(c.agent)} finishes</span><span class="queued-text">${esc(c.queued)}</span>`;
+      const texts = JSON.stringify(c.queued);
+      if (c.queued && queued.dataset.text !== texts) {
+        queued.dataset.text = texts;
+        const list = [].concat(c.queued); // a server not restarted since this page changed sends one text
+        const count = list.length > 1 ? `${list.length} queued` : "Queued";
+        queued.innerHTML = `<span class="queued-label">${count}, sent when ${esc(c.agent)} finishes</span>${list.map((q) => `<span class="queued-text">${esc(q)}</span>`).join("")}`;
       }
       const shown = c.messages.filter((m) => m.text);
       const html =

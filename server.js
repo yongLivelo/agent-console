@@ -113,7 +113,9 @@ for i = math.max(1, #msgs - max + 1), #msgs do
 end
 local loading = (c._loading or c._drawing or c._loaded) and true or false -- a session still loading or being drawn
 local cwd = c.acp_connection and c.acp_connection._cwd or vim.fn.getcwd()
-return { agent = c.adapter.formatted_name, adapter = c.adapter.name, title = c.title or "", cwd = cwd, working = working(c), loading = loading, queued = c._btw, pane = vim.env.TMUX_PANE or "", messages = out, popup = popup() }`;
+-- queued: the prompts waiting for the turn to end, sent from here or typed in Neovim; one by one as
+-- codecompanion-agents.nvim lists them (an older one: CodeCompanion's single joined text)
+return { agent = c.adapter.formatted_name, adapter = c.adapter.name, title = c.title or "", cwd = cwd, working = working(c), loading = loading, queued = c._btw and (c._queued or { c._btw }), pane = vim.env.TMUX_PANE or "", messages = out, popup = popup() }`;
 
 // Type into the chat's prompt split and submit, as <C-s> would: it shows up in Neovim too. While the
 // agent works, CodeCompanion queues it instead (chat._btw, sent when the turn ends), as in Neovim.
