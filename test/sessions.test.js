@@ -51,16 +51,17 @@ local listers = { claude_code = lister }
 local function render_loaded(c) c._loaded = nil; table.insert(log, "drawn " .. c.bufnr) end
 local function load_into() local _ = render_loaded end
 local function warm_listers() table.insert(log, "warm") end
-local occupied -- set: the open chat can't make way (one chat per Neovim)
+local busy -- set: the open chat can't make way (one chat per Neovim)
+local function occupied() return busy, open_chat end
 local function chat_for(name, l)
-  if occupied then return nil, occupied end
+  if occupied() then return nil, busy end
   table.insert(log, "chat_for " .. name .. (l == lister and " lister" or ""))
   return { bufnr = 9 }
 end
 local function show_chat() end
 local function open_session(item, opts, on_done)
   local _ = { show_chat, chat_for, listers, load_into, warm_listers }
-  if occupied and not item.chat then return nil, occupied end
+  if busy and not item.chat then return nil, busy end
   table.insert(log, ("open %s %s show=%s chat=%s"):format(item.agent.name, item.session.sessionId, tostring(opts.show), item.chat and item.chat.bufnr or "none"))
   local chat = item.chat or { bufnr = 8 }
   vim.schedule(function() on_done(item.session.sessionId ~= "bad", item.session.sessionId == "bad" and "unsure" or nil) end)
@@ -104,10 +105,11 @@ out.delete = run("DELETE", "claude_code", "s1").result
 deletable = false
 out.unsupported = run("DELETE", "claude_code", "s2").result
 out.where = call("WHERE", "s1")
-occupied = "Claude Code has an unsent prompt: send or clear it first"
+busy = "Claude Code has an unsent prompt: send or clear it first"
 out.new_occupied = call("NEW", "claude_code")
 out.open_occupied = run("OPEN", "claude_code", "s2", "")
-occupied = nil
+out.where_occupied = { call("WHERE", "s2").occupied, call("WHERE", "s1").occupied }
+busy = nil
 local loaded = { bufnr = 5, _loaded = {} }
 load(snippet("DRAW") .. " draw_loaded(...)")(loaded)
 out.log = log
@@ -145,11 +147,12 @@ test("sessions.js lists, opens, closes and deletes through the picker's own help
   assert.deepEqual(out.close, { result: "ok" });
   assert.deepEqual(out.delete, { result: "ok" });
   assert.deepEqual(out.unsupported, { result: "unsupported" });
-  assert.deepEqual(out.where, { result: "ok", cwd: process.cwd(), pane: process.env.TMUX_PANE ?? "", bufnr: 7 });
+  assert.deepEqual(out.where, { result: "ok", cwd: process.cwd(), pane: process.env.TMUX_PANE ?? "", bufnr: 7, occupied: null });
   // one chat per Neovim: when it can't make way, the plugin's reason reaches the phone
   const why = "Claude Code has an unsent prompt: send or clear it first";
   assert.deepEqual(out.new_occupied, { result: "occupied", why });
   assert.deepEqual(out.open_occupied, { result: { result: "occupied", why, bufnr: null }, info: null, again: "gone" });
+  assert.deepEqual(out.where_occupied, [why, null]); // s1 is the open chat: nothing to replace
   assert.deepEqual(out.log, [
     "open claude_code s2 show=false chat=none",
     "open claude_code s1 show=false chat=7",

@@ -59,8 +59,9 @@ local function internals()
     I.chat_for, I.listers, I.warm = up(I.open, "chat_for"), up(I.open, "listers"), up(I.open, "warm_listers")
     local load_into = up(I.open, "load_into")
     I.render = load_into and up(load_into, "render_loaded")
+    I.occupied = I.chat_for and up(I.chat_for, "occupied")
   end
-  for _, k in ipairs({ "config", "collect", "open", "close", "can_delete", "by_session", "available", "chat_for", "listers", "warm", "render" }) do
+  for _, k in ipairs({ "config", "collect", "open", "close", "can_delete", "by_session", "available", "chat_for", "listers", "warm", "render", "occupied" }) do
     if I[k] == nil then return nil, "plugin_changed" end
   end
   return I
@@ -120,13 +121,14 @@ return job(function(done)
   end)
 end)`;
 
-// Where a terminal for this Neovim goes (its folder and tmux pane), and the chat a session is open in.
+// Where a terminal for this Neovim goes (its folder and tmux pane), the chat a session is open in, and
+// why its chat can't make way for the session (as OPEN would refuse).
 export const WHERE = `${PRELUDE}
 local id = ...
 local I, why = internals()
 if not I then return { result = why } end
 local c = id ~= vim.NIL and I.by_session()[id] or nil
-return { result = "ok", cwd = vim.fn.getcwd(), pane = vim.env.TMUX_PANE or "", bufnr = c and c.bufnr or vim.NIL }`;
+return { result = "ok", cwd = vim.fn.getcwd(), pane = vim.env.TMUX_PANE or "", bufnr = c and c.bufnr or vim.NIL, occupied = not c and I.occupied() or vim.NIL }`;
 
 // Open a session as a chat, hidden: the chat it is open in, else a chat that loads it, replacing that
 // Neovim's chat (one chat per Neovim; a shown one's window shows the new one). Done once loaded;

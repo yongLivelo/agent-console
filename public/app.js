@@ -245,8 +245,8 @@ async function alertsCard() {
 // "/" the agent's commands, "@" files and folders, "\" CodeCompanion's commands (Neovim chats).
 // sources: { "/": async (q) => [{ name, description }], "@": …, "\\": … }; pick(trigger, item)
 // returns the text that replaces the trigger and what was typed after it. onSend(text) returns false
-// when it wasn't sent after all: the text stays in the box.
-function composer(form, { sources, pick, onSend }) {
+// when it wasn't sent after all: the text stays in the box. id: the agent the unsent text is saved for.
+function composer(form, { id, sources, pick, onSend }) {
   const box = form.querySelector("textarea");
   const menu = form.querySelector(".suggest");
   const grow = () => {
@@ -322,6 +322,16 @@ function composer(form, { sources, pick, onSend }) {
     }
   };
   grow();
+  const draftKey = "draft:" + id;
+  try {
+    box.value = localStorage.getItem(draftKey) || "";
+    box.dispatchEvent(new Event("input"));
+  } catch {}
+  box.addEventListener("input", () => {
+    try {
+      localStorage.setItem(draftKey, box.value);
+    } catch {}
+  });
   return { box, hide };
 }
 
@@ -367,6 +377,7 @@ function chatView(id) {
   const loadCommands = async () => (commands ||= await api(`chat/${id}/commands`));
   const filter = (list, q) => list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()));
   const { box } = composer(document.getElementById("form"), {
+    id,
     sources: {
       "/": async (q) => filter((await loadCommands()).agent, q),
       "\\": async (q) => filter((await loadCommands()).neovim, q),
@@ -394,16 +405,6 @@ function chatView(id) {
       const why = { busy: "The agent is running tools: send again in a moment", loading: "Wait until the session has loaded", gone: "This chat was closed in Neovim" };
       throw new Error(why[result] || result);
     },
-  });
-  const draftKey = "draft:" + id;
-  try {
-    box.value = localStorage.getItem(draftKey) || "";
-    box.dispatchEvent(new Event("input"));
-  } catch {}
-  box.addEventListener("input", () => {
-    try {
-      localStorage.setItem(draftKey, box.value);
-    } catch {}
   });
   let last = "";
   let count = 0;
@@ -951,6 +952,7 @@ function cliView(id) {
     });
   };
   composer(document.getElementById("form"), {
+    id,
     // the CLI shows its own "/" menu in the terminal; "@" files come from the pane's folder
     sources: { "@": async (q) => fileItems(await api(`pane/${id}/files?q=${encodeURIComponent(q)}`)) },
     pick: (trigger, item) => `@${item.name} `,

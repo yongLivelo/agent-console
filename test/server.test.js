@@ -23,9 +23,9 @@ const api = async (p, body) => {
 };
 const listen = (server, where) => new Promise((r) => server.listen(where, r));
 
-async function fakeNvim(pid, chats) {
+async function fakeNvim(pid, chats, more) {
   const { encode } = await import("@msgpack/msgpack");
-  const server = net.createServer((s) => (s.on("error", () => {}), s.once("data", () => s.write(encode([1, 1, null, { pane: "", chats }])))));
+  const server = net.createServer((s) => (s.on("error", () => {}), s.once("data", () => s.write(encode([1, 1, null, { pane: "", chats, ...more }])))));
   servers.push(server);
   await listen(server, file(`run/nvim.${pid}.0`));
 }
@@ -48,6 +48,7 @@ esac`);
   // nothing listens there: an alert sent by mistake stays on this machine
   fs.writeFileSync(file("state/agent-console/subscriptions.json"), JSON.stringify([{ endpoint: "https://127.0.0.1:1/known", keys: {} }]));
   await fakeNvim(11, []);
+  await fakeNvim(12, [], { result: "ok", occupied: "Claude Code is still working" });
   await fakeNvim(22, [{ bufnr: 5, sessionId: "s1", working: false }]);
   const probe = net.createServer();
   await listen(probe, 0);
@@ -101,6 +102,8 @@ test("a session is neither opened nor deleted when a Neovim, tmux or ps gives no
 test("a session open in a CLI is opened or deleted only once the CLI is closed", { skip }, async () => {
   const session = { agent: "claude_code", sessionId: "s2" };
   for (const action of ["open", "delete"]) assert.deepEqual(await api(`nvim/11/${action}`, session), { result: "in_terminal", pane: "p8" });
+  // its Neovim's chat can't make way: the CLI isn't closed for nothing
+  assert.deepEqual(await api("nvim/12/open", { ...session, close: true }), { result: "occupied", why: "Claude Code is still working" });
   assert.equal(cli.signalCode, null);
   await api("nvim/11/delete", { ...session, close: true });
   assert.equal(cli.signalCode, "SIGTERM");

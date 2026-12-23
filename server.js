@@ -682,6 +682,12 @@ async function handle(req, res) {
     // open in a CLI: refused, or with close the CLI is quit first (two agents on one session mix it up)
     // pane null: the CLI runs outside tmux, so the phone can't show it, only close it
     if (term && close !== true) return send(res, 200, { result: "in_terminal", pane: term.pane });
+    // ask first whether the chat can open: a refusal after the CLI quit would cost its turn for nothing
+    if (term && s[2] === "open" && where === "nvim") {
+      const w = await nvimJob(pid, SESSIONS.WHERE, [sessionId]);
+      if (w?.result !== "ok") return send(res, 200, w);
+      if (w.occupied) return send(res, 200, { result: "occupied", why: w.occupied });
+    }
     if (term && !(await stopCli(term.pid))) return send(res, 200, { result: "cli_stays", pane: term.pane });
     if (where === "terminal") return send(res, 200, await inTerminal(pid, agent, sessionId, close === true, title.slice(0, 500)));
     if (s[2] === "delete") return send(res, 200, await nvimJob(pid, SESSIONS.DELETE, [agent, sessionId], 30000));

@@ -56,7 +56,7 @@ One tab for the agents running now and the sessions you can open (below them, se
   code blocks, inline code, bold, headings, lists, quotes and http(s) links.
 - **One chat on two screens**: a prompt sent here is typed into the chat's prompt split in Neovim
   and submitted there, so the desktop shows the same conversation. A draft typed on the PC is kept.
-- An unsent draft on the phone is kept per chat (in the phone's browser storage).
+- An unsent draft on the phone is kept per chat and per CLI agent (in the phone's browser storage).
 - **Commands, with menus as in Neovim**. Type the trigger at the start of a word, or tap its button
   above the message box:
   - `/`: the agent's commands and skills (what Neovim's `/` lists). Picking one inserts `/name `;
@@ -128,7 +128,8 @@ when several run; each is named by its folder and tmux session):
     picker, removes; refused while agy still has it open).
   - A session open in a CLI (**Terminal** chip) offers **Show terminal**, **Open as a Neovim chat**
     and **Delete…**; the last two close the CLI first, after a confirm (only the CLI quits: a shell
-    you started it from stays).
+    you started it from stays). When that Neovim's chat can't make way (see **Open chat**), the CLI
+    stays open too.
 - **Open project**: your sesh projects (running tmux sessions, `sesh.toml`, zoxide; searchable).
   Picking one that isn't running starts its tmux session with sesh, exactly as `C-a C-a` does (same
   session name, the console and editor windows, Neovim restoring its saved chats), but without
