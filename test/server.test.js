@@ -15,7 +15,7 @@ const PID = 4194999; // over Linux's highest pid: no real process has it
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ac-"));
 const file = (name) => path.join(dir, name);
 const servers = [];
-let child, port;
+let child, port, cli;
 
 const api = async (p, body) => {
   const res = await fetch(`http://127.0.0.1:${port}/api/${p}`, body && { method: "POST", body: JSON.stringify(body) });
@@ -34,11 +34,14 @@ before(async () => {
   if (skip) return;
   for (const d of ["bin", "home", "run", "state/agent-console"]) fs.mkdirSync(file(d), { recursive: true });
   const stub = (name, body) => fs.writeFileSync(file(`bin/${name}`), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  stub("ps", `echo "${PID} 1 claude"`);
+  cli = spawn("sleep", ["60"]); // stands for a CLI, in tmux with session s2
+  stub("ps", `[ -e "${file("ps-down")}" ] && exit 1\nprintf '10 1 tmux: server\\n${PID} 10 claude\\n${cli.pid} 10 claude\\n'`);
   stub("workmux", `[ -e "${file("workmux-down")}" ] && exit 1\necho '{"agents":[{"pane_id":"%7","agent_kind":"claude","status":"waiting","workdir":"/p"}]}'`);
   stub("tmux", `echo "$*" >> "${file("tmux.log")}"
 case "$1" in
-  list-panes) printf '%%7\\t${PID}\\t/p\\t\\t\\ttopic\\n' ;;
+  list-panes) [ -e "${file("tmux-down")}" ] && { cat "${file("tmux-down")}" >&2; exit 1; }
+    printf '%%7\\t${PID}\\t/p\\t\\t\\ttopic\\n%%8\\t${cli.pid}\\t/p\\ts2\\t\\ttopic\\n' ;;
+  attach-session) yes $(printf %01000d 0) | head -c 30000000; touch "${file("all-read")}" ;;
   list-windows) sleep 0.5; printf 'main\\t1\\tsh\\t1\\n' ;;
   load-buffer) cat > /dev/null ;;
 esac`);
@@ -60,6 +63,7 @@ after(async () => {
     child.kill();
     await once(child, "exit");
   }
+  cli?.kill();
   for (const s of servers) s.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -71,12 +75,51 @@ test("a session open in another Neovim is neither opened nor deleted", { skip },
   assert.notEqual((await api("nvim/22/delete", session)).result, "other_nvim"); // its own Neovim may
 });
 
+test("a session is neither opened nor deleted when a Neovim, tmux or ps gives no answer", { skip }, async () => {
+  const session = { agent: "claude_code", sessionId: "s3" };
+  const results = () => Promise.all(["open", "delete"].map(async (action) => (await api(`nvim/11/${action}`, session)).result));
+  const unchecked = ["unchecked", "unchecked"];
+  const silent = net.createServer(() => {});
+  servers.push(silent); // closed below too, unless a check fails first
+  await listen(silent, file("run/nvim.44.0"));
+  assert.deepEqual(await results(), unchecked);
+  // already open in a terminal: shown, nothing to check
+  assert.deepEqual(await api("nvim/11/open", { agent: "claude_code", sessionId: "s2", where: "terminal" }), { result: "ok", pane: "p8" });
+  silent.close(); // removes its socket
+  for (const [down, error, expected] of [
+    ["ps-down", "", unchecked],
+    ["tmux-down", "server exited unexpectedly", unchecked],
+    ["tmux-down", "no server running on /tmp/tmux-1000/default", [undefined, undefined]], // passed on to the (fake) Neovim
+    ["tmux-down", "error connecting to /tmp/tmux-1000/default (No such file or directory)", [undefined, undefined]],
+  ]) {
+    fs.writeFileSync(file(down), error);
+    assert.deepEqual(await results(), expected, `${down} ${error}`);
+    fs.rmSync(file(down));
+  }
+});
+
+test("a session open in a CLI is opened or deleted only once the CLI is closed", { skip }, async () => {
+  const session = { agent: "claude_code", sessionId: "s2" };
+  for (const action of ["open", "delete"]) assert.deepEqual(await api(`nvim/11/${action}`, session), { result: "in_terminal", pane: "p8" });
+  assert.equal(cli.signalCode, null);
+  await api("nvim/11/delete", { ...session, close: true });
+  assert.equal(cli.signalCode, "SIGTERM");
+});
+
 test("a message to a CLI that waits for an answer is pasted only when sent anyway", { skip }, async () => {
   const pasted = () => /paste-buffer|send-keys/.test(fs.readFileSync(file("tmux.log"), "utf8"));
   assert.deepEqual(await api("pane/p7/send", { text: "no, don't" }), { result: "waiting" });
   assert.equal(pasted(), false);
   assert.deepEqual(await api("pane/p7/send", { text: "no, don't", anyway: true }), { result: "ok" });
   assert.equal(pasted(), true);
+});
+
+test("a pane leaves tmux's scroll mode before a message or a key", { skip }, async () => {
+  fs.writeFileSync(file("tmux.log"), "");
+  await api("pane/p7/send", { text: "hi", anyway: true });
+  await api("pane/p7/keys", { key: "Esc" });
+  const calls = fs.readFileSync(file("tmux.log"), "utf8").match(/copy-mode -q -t %7|paste-buffer|send-keys/g);
+  assert.deepEqual(calls, ["copy-mode -q -t %7", "paste-buffer", "send-keys", "copy-mode -q -t %7", "send-keys"]);
 });
 
 test("a failed workmux call keeps the last statuses", { skip }, async () => {
@@ -102,4 +145,18 @@ test("a connection reset while a terminal opens doesn't stop the server", { skip
   await new Promise((r) => setTimeout(r, 600));
   assert.equal(child.exitCode, null);
   assert.deepEqual(await api("push/known", { endpoint: "" }), { known: false });
+});
+
+test("tmux isn't read faster than the phone takes it", { skip }, async () => {
+  const { WebSocket } = await import("ws");
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/term?session=main`);
+  await once(ws, "open");
+  ws.pause();
+  await new Promise((r) => setTimeout(r, 3000));
+  assert.equal(fs.existsSync(file("all-read")), false); // 30 MB don't fit in the 1 MB kept and the sockets
+  ws.resume();
+  let got = 0;
+  ws.on("message", (d) => (got += d.length));
+  await once(ws, "close");
+  assert.ok(got >= 30000000, `${got}`);
 });

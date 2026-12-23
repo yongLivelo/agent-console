@@ -551,6 +551,7 @@ const RESULTS = {
   unsupported: "This agent can't delete sessions over ACP: delete it in its own CLI",
   in_terminal: "It's open in a terminal: exit the CLI there first",
   cli_stays: "The CLI didn't quit: close it in its terminal",
+  unchecked: "Couldn't check if it's open somewhere else (a Neovim or tmux didn't answer): try again",
   in_use: "agy still has it open somewhere: close it there first",
   restart_nvim: "This Neovim runs an older codecompanion-agents.nvim: restart it to delete from here",
   gone: "Neovim lost track of that",

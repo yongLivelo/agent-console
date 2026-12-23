@@ -6,6 +6,8 @@
 // sent (key -> time) drops the same alert again within REPEAT_MS: a check that lands between two
 // parts of a question (or on a flicker) would buzz the phone twice. A Neovim's open popup makes each
 // of its busy chats wait, so "needs you" is keyed by the Neovim, not the chat.
+// A dropped "needs you" is only late: the agent stays "working" here, so it alerts after REPEAT_MS if
+// it still waits. Not when another chat was already waiting on the same popup: that one stands for it.
 const REPEAT_MS = 20000;
 const alertKey = (a, kind) => `${kind === "waiting" && a.kind === "nvim" ? "nvim " + String(a.id).split("-")[0] : a.id} ${kind}`;
 
@@ -16,11 +18,14 @@ export function alertsFor(last, list, now, sent = new Map()) {
     const kind =
       a.status === "waiting" && prev && prev !== "waiting" ? "waiting" : a.status === "done" && (prev === "working" || prev === "waiting") ? "done" : null;
     const key = kind && alertKey(a, kind);
-    if (kind && !(now - (sent.get(key) ?? -Infinity) < REPEAT_MS)) {
+    const repeat = kind && now - (sent.get(key) ?? -Infinity) < REPEAT_MS;
+    if (kind && !repeat) {
       alerts.push({ agent: a, kind });
       sent.set(key, now);
     }
-    last.set(a.id, { status: a.status, seen: now });
+    const late =
+      repeat && kind === "waiting" && !list.some((b) => b !== a && b.status === "waiting" && last.get(b.id)?.status === "waiting" && alertKey(b, kind) === key);
+    last.set(a.id, { status: late ? "working" : a.status, seen: now });
   }
   for (const [id, { seen }] of last) if (now - seen > 60000) last.delete(id);
   for (const [key, at] of sent) if (now - at >= REPEAT_MS) sent.delete(key);

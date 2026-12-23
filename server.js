@@ -246,6 +246,7 @@ const CLIS = {
 // pane title.
 // shortcut: Codex is untested (not logged in here): found only if it holds a file named after its
 // session open; check what it leaves once it is logged in.
+// Throws when tmux or ps fails.
 async function cliSessions(sessions) {
   const [panes, table] = await Promise.all([tmuxPanes(), processes()]);
   const clis = [...paneClis(panes, table), ...outsideClis(table)].filter((p) => sessions.some((x) => x.agent === KINDS[p.kind][0]));
@@ -375,13 +376,19 @@ function toCli(a) {
 // prompt (until then it counts as done).
 async function cliAgents(wm) {
   const byPane = new Map(wm.map((a) => [a.pane_id, a]));
-  return paneClis(...(await Promise.all([tmuxPanes(), processes()]))).map((p) =>
+  const found = await Promise.all([tmuxPanes(), processes()]).catch(() => ["", psTable("")]);
+  return paneClis(...found).map((p) =>
     toCli({ status: "done", workdir: p.workdir, ...byPane.get(p.pane_id), pane_id: p.pane_id, saved_title: p.saved_title, pane_title: p.pane_title, agent_kind: p.kind }),
   );
 }
 
-const tmuxPanes = () => tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{pane_title}").catch(() => "");
-const processes = () => run("ps", ["-eo", "pid=,ppid=,comm="]).then((r) => psTable(r.stdout), () => psTable(""));
+// Both throw when they can't tell: before a delete, "no answer" must not read as "no CLIs". No tmux
+// server running is an answer.
+const tmuxPanes = () => tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{pane_title}").catch((e) => {
+  if (/^no server running|^error connecting to .*No such file/.test(e.stderr)) return "";
+  throw e;
+});
+const processes = () => run("ps", ["-eo", "pid=,ppid=,comm="]).then((r) => psTable(r.stdout));
 
 async function cliAgent(id) {
   return (await cliAgents(await workmuxAgents())).find((a) => a.id === id);
@@ -407,6 +414,19 @@ async function agents() {
         })),
   );
   return [...chats, ...(await cliAgents(wm))];
+}
+
+// The id of the chat holding this session in a Neovim other than pid (the plugin only sees its own).
+// Throws when one doesn't answer: it may hold it.
+async function otherNvimChat(pid, sessionId) {
+  const pids = (await nvimPids()).filter((p) => p !== pid);
+  const results = await Promise.allSettled(pids.map((p) => nvimLua(p, LIST)));
+  for (const [i, r] of results.entries()) {
+    const chat = r.value?.chats?.find((c) => c.sessionId === sessionId);
+    if (chat) return `${pids[i]}-${chat.bufnr}`;
+  }
+  const silent = results.find((r) => r.status === "rejected" && r.reason.message !== "Neovim closed");
+  if (silent) throw silent.reason;
 }
 
 function parseId(id) {
@@ -456,10 +476,14 @@ async function showPane(pane) {
   return session;
 }
 
+// A swipe up leaves the pane in tmux's scroll mode, which would take the keys meant for the CLI.
+const leaveScroll = (pane) => tmux("copy-mode", "-q", "-t", pane);
+
 // Paste a prompt into a CLI and submit it. Bracketed paste (-p) keeps a multi-line prompt from
 // being sent line by line.
 let pastes = 0;
 async function pasteInto(pane, text) {
+  await leaveScroll(pane);
   const buffer = `agent-console-${++pastes}`; // its own buffer: two sends at once can't swap texts
   await new Promise((resolve, reject) => {
     const child = execFile("tmux", ["load-buffer", "-b", buffer, "-"], { env: { ...process.env, TMUX: "" }, timeout: 10000 }, (e) => (e ? reject(e) : resolve()));
@@ -619,7 +643,7 @@ async function handle(req, res) {
       if (list?.result !== "ok") return send(res, 200, list ?? { result: "error" });
       // an empty Lua table arrives as {}, not []
       const listed = Object.values(list.sessions);
-      const terms = await cliSessions(listed);
+      const terms = await cliSessions(listed).catch(() => new Map());
       const sessions = listed.map((x) => ({ ...x, pane: terms.get(x.sessionId)?.pane ?? null, outside: terms.get(x.sessionId)?.pane === null }));
       return send(res, 200, { ...list, agents: Object.values(list.agents), sessions, terminal: Object.keys(CLIS) });
     }
@@ -642,12 +666,17 @@ async function handle(req, res) {
     if (!AGENT_NAME.test(agent ?? "") || !["nvim", "terminal"].includes(where)) return send(res, 400, { error: "bad agent" });
     if (s[2] === "new") return send(res, 200, where === "nvim" ? withChat(pid, await nvimJob(pid, SESSIONS.NEW, [agent])) : await inTerminal(pid, agent, null, false));
     if (!SESSION_ID.test(sessionId ?? "") || typeof title !== "string") return send(res, 400, { error: "bad session" });
+    let term, other;
+    try {
+      term = (await cliSessions([{ agent, sessionId, title }])).get(sessionId);
+      if (where === "terminal" && term?.pane) return send(res, 200, { result: "ok", pane: term.pane });
+      other = await otherNvimChat(pid, sessionId);
+    } catch {
+      return send(res, 200, { result: "unchecked" });
+    }
+    // a chat in another Neovim: never opened twice or deleted under it
+    if (other) return send(res, 200, { result: "other_nvim", chat: other });
     // open in a CLI: refused, or with close the CLI is quit first (two agents on one session mix it up)
-    const term = (await cliSessions([{ agent, sessionId, title }])).get(sessionId);
-    if (where === "terminal" && term?.pane) return send(res, 200, { result: "ok", pane: term.pane });
-    // a chat in another Neovim (the plugin only sees its own): never opened twice or deleted under it
-    const other = (await agents()).find((a) => a.kind === "nvim" && a.sessionId === sessionId && a.pid !== pid);
-    if (other) return send(res, 200, { result: "other_nvim", chat: other.id });
     // pane null: the CLI runs outside tmux, so the phone can't show it, only close it
     if (term && close !== true) return send(res, 200, { result: "in_terminal", pane: term.pane });
     if (term && !(await stopCli(term.pid))) return send(res, 200, { result: "cli_stays", pane: term.pane });
@@ -721,6 +750,7 @@ async function handle(req, res) {
     if (m[2] === "keys") {
       const { key } = await readJson(req);
       if (!Object.hasOwn(CLI_KEYS, key)) return send(res, 400, { error: "key not allowed" });
+      await leaveScroll(a.pane);
       await tmux("send-keys", "-t", a.pane, CLI_KEYS[key]);
       return send(res, 200, { result: "ok" });
     }
@@ -764,6 +794,7 @@ const server = http.createServer((req, res) => {
 
 // ---- Terminal: a tmux client attached to an existing session, over a WebSocket ----
 
+const MAX_UNSENT = 1024 * 1024;
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 server.on("upgrade", (req, socket, head) => upgrade(req, socket, head).catch(() => socket.destroy())); // a bad URL must not crash the server
 async function upgrade(req, socket, head) {
@@ -781,7 +812,12 @@ async function upgrade(req, socket, head) {
       cwd: os.homedir(),
       env: { ...process.env, TMUX: "", TERM: "xterm-256color" },
     });
-    term.onData((d) => ws.readyState === ws.OPEN && ws.send(d));
+    // a slow or gone phone: stop reading tmux until it catches up, or the output piles up in memory
+    term.onData((d) => {
+      if (ws.readyState !== ws.OPEN) return;
+      ws.send(d, () => ws.bufferedAmount < MAX_UNSENT && term.resume());
+      if (ws.bufferedAmount >= MAX_UNSENT) term.pause();
+    });
     term.onExit(() => ws.close());
     ws.on("message", (raw) => {
       let msg;

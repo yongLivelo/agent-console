@@ -51,19 +51,6 @@ function S.on_input(orig, opts, on_confirm)
   local p = { kind = "input", prompt = (opts or {}).prompt or "Input", default = (opts or {}).default or "", cb = on_confirm }
   return track(p, function(cb) return orig(opts, cb) end)
 end
-if not S.thin then -- the first version's wrappers held the logic: put back the original they wrapped
-  for _, k in ipairs({ "select", "input" }) do
-    if S[k] and vim.ui[k] == S[k] then
-      local i, name, val = 1, debug.getupvalue(S[k], 1)
-      while name and name ~= "orig" do
-        i = i + 1
-        name, val = debug.getupvalue(S[k], i)
-      end
-      if name then vim.ui[k] = val end
-    end
-  end
-  S.select, S.input, S.thin = nil, nil, true
-end
 if vim.ui.select ~= S.select then
   local orig = vim.ui.select
   S.select = function(items, opts, on_choice) return S.on_select(orig, items, opts, on_choice) end

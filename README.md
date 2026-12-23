@@ -142,7 +142,8 @@ when several run; each is named by its folder and tmux session):
 - **One place at a time**: a session open as a chat isn't opened in a terminal too, and one running
   in a CLI isn't opened as a chat or deleted while the CLI runs: the app offers to close the other
   one first (a turn in progress stops). One open as a chat in another Neovim is neither opened nor
-  deleted: the app offers to go to that chat. Two agents writing one session would mix it up. CLIs you
+  deleted: the app offers to go to that chat. When a Neovim or tmux doesn't answer, the app can't tell,
+  so it refuses and asks you to try again. Two agents writing one session would mix it up. CLIs you
   started yourself count too: Claude Code is recognised by `~/.claude/sessions/<pid>.json` (it follows
   `/clear`), agy by the conversation file it keeps open, OpenCode by its pane title (the
   session's name).
@@ -169,7 +170,8 @@ when several run; each is named by its folder and tmux session):
 - A notification when any agent (Neovim chat or CLI) starts **needing you**, and when one
   **finishes** its turn. Tapping it opens that agent in the app.
 - One alert per event: the same alert for the same agent within 20 s is dropped (a question in
-  several parts is one "needs you"), a Neovim's open popup is one "needs you" however many of its
+  several parts is one "needs you"; if the agent still needs you when the 20 s are over, it alerts
+  then), a Neovim's open popup is one "needs you" however many of its
   chats are busy, and a copy that still arrives replaces the shown notification instead of stacking.
 - Web Push from the installed app itself: no extra app needed. Turned on once from the card on the
   Agents screen.
@@ -336,9 +338,10 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
   everything that is the service's, leaves tmux and its sessions alone.
 - **CLI agents**: tmux panes with one of the CLIs in their process tree (under a shell or a
   launcher, or the pane's own command); status from `workmux status --all --json`. Prompts go in with `tmux paste-buffer -p`
-  (bracketed paste) and `send-keys`.
+  (bracketed paste) and `send-keys`, after leaving tmux's scroll mode, which would take the keys.
 - **Terminals**: `tmux attach` in a pty (node-pty) over a WebSocket, drawn by xterm.js. Swipes
-  become SGR mouse-wheel sequences when tmux reports the mouse.
+  become SGR mouse-wheel sequences when tmux reports the mouse. While the phone is over 1 MB behind,
+  the server stops reading tmux.
 - **Updates**: every API answer carries the server's start time (`X-Build`); an open app that sees
   it change (the server was restarted with new code) reloads itself, so the phone never runs old
   code. Drafts are kept.
@@ -387,6 +390,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | Open project: "…is open, but no Neovim with the AI chat started in it" | The session runs without a Neovim (it was started some other way, or Neovim was quit): tap **Terminal** and start `nvim` in its editor window. |
 | Deleting an agy session: "agy still has it open somewhere" | An agy CLI or chat has that conversation open: close it there, or use the app's close-the-CLI option. |
 | Deleting: "This Neovim runs an older codecompanion-agents.nvim" | That Neovim was started before the plugin could delete for the phone: restart it (its chats come back with `:CodeCompanionRestore`). |
+| Sessions: "Couldn't check if it's open somewhere else" | tmux failed, or a Neovim is stuck (a running `:!` command, or paused with `Ctrl-Z`): free it on the PC, then try again. |
 | Sessions: a terminal shows a trust question | The CLI asks once per folder it hasn't seen; answer it there (tap the terminal or use the keys under it). |
 | Neovim's icons are boxes | The font files in `server.js`'s `STATIC` are missing: install the font packages from step 1. |
 | The service won't start: `EADDRINUSE` | Something else uses port 7681 (an old `node server.js` in a terminal?). |

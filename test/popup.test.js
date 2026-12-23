@@ -25,13 +25,6 @@ local function fake(kind)
   end
 end
 vim.ui.select, vim.ui.input = fake("select"), fake("input")
--- a Neovim still holding the first version's wrapper (the logic inside it, the original in "orig")
-do
-  local orig = vim.ui.select
-  local v1 = function(items, opts, cb) return orig(items, opts, cb) end
-  _G.__agent_console = { seq = 0, select = v1 }
-  vim.ui.select = v1
-end
 local got = {}
 local function record(...) got[#got + 1] = vim.inspect({ ... }) end
 local function flush() vim.wait(20, function() return false end) end
@@ -40,7 +33,7 @@ out.none = hook() == vim.NIL
 local before = #calls
 vim.ui.select({ "a", { label = "view", preview = true }, "c", { label = "long", preview = { text = "long" } } }, { prompt = "Pick: ", format_item = function(i) return type(i) == "table" and i.label or i end }, record)
 local p = hook()
-out.opened = #calls - before -- once: the old wrapper was taken out, not wrapped again
+out.opened = #calls - before -- once: two looks wrap it only once
 out.choices = p.choices
 out.prompt = p.prompt
 out.bad = answer(p.id, 2, vim.NIL)

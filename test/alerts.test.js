@@ -36,6 +36,26 @@ test("the same alert again within 20 s is dropped; a Neovim's popup is one 'need
   assert.deepEqual(kinds(alertsFor(last, [nv("9-1", "waiting"), nv("9-2", "done")], 32000, sent)), ["9-1 waiting"]);
 });
 
+test("a second 'needs you' within 20 s comes late, not never, and once per Neovim", () => {
+  const last = new Map();
+  const sent = new Map();
+  const nv = (id, status) => ({ id, status, kind: "nvim" });
+  const check = (now, a, b) => kinds(alertsFor(last, [nv("9-1", a), nv("9-2", b)], now, sent));
+  check(0, "working", "working");
+  assert.deepEqual(check(2000, "waiting", "waiting"), ["9-1 waiting"]);
+  check(6000, "working", "working"); // answered
+  for (let now = 14000; now < 22000; now += 2000) assert.deepEqual(check(now, "waiting", "waiting"), []);
+  assert.deepEqual(check(22000, "waiting", "waiting"), ["9-1 waiting"]);
+  assert.deepEqual(check(24000, "waiting", "waiting"), []);
+  // the first chat finishes and the other one asks: that is late too
+  assert.deepEqual(check(26000, "done", "working"), ["9-1 done"]);
+  assert.deepEqual(check(28000, "done", "waiting"), []);
+  assert.deepEqual(check(42000, "done", "waiting"), ["9-2 waiting"]);
+  // both answered long ago: no alert left over
+  assert.deepEqual(check(44000, "done", "done"), ["9-2 done"]);
+  assert.deepEqual(check(90000, "done", "done"), []);
+});
+
 test("a missed check keeps the status; a minute away forgets it", () => {
   const last = new Map();
   alertsFor(last, [{ id: "chat", status: "working" }, { id: "p5", status: "working" }], 0);
