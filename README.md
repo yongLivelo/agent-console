@@ -54,7 +54,7 @@ One tab for the agents running now and the sessions you can open (below them, se
 ### Chat (a Neovim chat)
 
 - The chat's messages, read from the Neovim chat itself, as bubbles. Agent answers render Markdown:
-  code blocks, inline code, bold, headings, lists, quotes and http(s) links.
+  code blocks, tables (a wide one scrolls sideways), inline code, bold, headings, lists, quotes and http(s) links.
 - **One chat on two screens**: a prompt sent here is typed into the chat's prompt split in Neovim
   and submitted there, so the desktop shows the same conversation. A draft typed on the PC is kept.
 - An unsent draft on the phone is kept per chat and per CLI agent (in the phone's browser storage).

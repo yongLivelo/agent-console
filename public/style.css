@@ -147,6 +147,15 @@ button.row { width: 100%; text-align: left; font: inherit; }
 .msg pre { margin: 0; padding: var(--s2) var(--s3); background: var(--bg-dark); border: 1px solid var(--line); border-radius: var(--r1); font: 12px/1.55 var(--mono); overflow-x: auto; }
 .msg code { font: 13px var(--mono); background: var(--bg-dark); padding: 0 4px; border-radius: 4px; color: var(--cyan); }
 .msg pre code { padding: 0; background: none; color: inherit; }
+/* wider than the phone: it scrolls on its own, words stay whole */
+.msg .table { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r1); }
+.msg table { border-collapse: collapse; min-width: 100%; font-size: 13px; overflow-wrap: normal; }
+.msg th, .msg td { padding: 6px 10px; min-width: 72px; text-align: left; vertical-align: top; }
+.msg th { background: var(--bg-dark); }
+.msg tr > * + * { border-left: 1px solid var(--line); }
+.msg tbody tr { border-top: 1px solid var(--line); }
+.msg .mid { text-align: center; }
+.msg .right { text-align: right; }
 
 .status { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 52px; padding: var(--s1) var(--s4); font-size: 13px; background: var(--bg-dark); border-top: 1px solid var(--line); animation: slide-up var(--med) var(--ease); }
 .status.working { color: var(--blue); }
