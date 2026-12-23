@@ -54,6 +54,9 @@ local function internals()
   I.can_delete = I.delete and up(I.delete, "can_delete") or up(picker, "can_delete")
   if I.collect then
     I.by_session, I.available = up(I.collect, "chats_by_session"), up(I.collect, "agent_available")
+    -- since codecompanion-agents.nvim 63e91d6: unavailable(name) says why not, or nil
+    local unavailable = up(I.collect, "unavailable")
+    if unavailable then I.available = function(name) return not unavailable(name) end end
   end
   if I.open then
     I.chat_for, I.listers, I.warm = up(I.open, "chat_for"), up(I.open, "listers"), up(I.open, "warm_listers")

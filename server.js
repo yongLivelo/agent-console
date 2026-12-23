@@ -16,7 +16,7 @@ import { WebSocketServer } from "ws";
 import pty from "node-pty";
 import * as webpush from "web-push";
 import { encode, decodeMultiStream } from "@msgpack/msgpack";
-import { allowed, AGENT_NAME, SESSION_ID } from "./guard.js";
+import { allowed, peerUid, trusted, AGENT_NAME, SESSION_ID } from "./guard.js";
 import { alertsFor } from "./alerts.js";
 import { cliTitle } from "./titles.js";
 import { KINDS, psTable, paneClis, outsideClis, matchSessions } from "./clis.js";
@@ -808,8 +808,25 @@ async function handle(req, res) {
 
 const server = http.createServer((req, res) => {
   if (!allowed(req.headers, PORT)) return send(res, 403, { error: "forbidden" });
+  if (!fromOwner(req)) return send(res, 403, { error: `Only for the account it runs as and your other Tailscale devices. On this PC, open http://localhost:${PORT}` });
   handle(req, res).catch((e) => send(res, 500, { error: e.message }));
 });
+
+// looked up as it connects, before it can send anything and close
+server.on("connection", (socket) => {
+  const read = (file) => {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return ""; // tcp6: no IPv6 on this machine
+    }
+  };
+  socket.uid = peerUid(read("/proc/net/tcp") + read("/proc/net/tcp6"), socket.remotePort, PORT);
+});
+function fromOwner(req) {
+  const own = Object.values(os.networkInterfaces()).flat().map((a) => a.address);
+  return trusted(req.socket.uid, process.getuid(), req.headers["x-forwarded-for"], own);
+}
 
 // ---- Terminal: a tmux client attached to an existing session, over a WebSocket ----
 
@@ -818,7 +835,7 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 server.on("upgrade", (req, socket, head) => upgrade(req, socket, head).catch(() => socket.destroy())); // a bad URL must not crash the server
 async function upgrade(req, socket, head) {
   socket.on("error", () => socket.destroy()); // reset while tmux is asked below: unhandled, it would crash the server
-  if (!allowed(req.headers, PORT)) return socket.destroy();
+  if (!allowed(req.headers, PORT) || !fromOwner(req)) return socket.destroy();
   const url = new URL(req.url, "http://x");
   const session = url.searchParams.get("session");
   if (url.pathname !== "/term" || !(await sessions()).some((s) => s.name === session)) return socket.destroy();

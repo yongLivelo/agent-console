@@ -298,6 +298,10 @@ The Terminal tab is a shell on the PC, so the server is locked down:
 - `guard.js` refuses any request whose Host or Origin isn't this machine or the tailnet, so a web
   page open in the PC's browser can't reach the server (cross-site requests, DNS rebinding,
   WebSockets from another site).
+- Other accounts on the PC (a guest login) are refused, as the terminal runs as mine: the server looks
+  up which account opened each connection. `tailscale serve` runs as root, so its requests count only
+  when they come from another device; on the PC itself, open `http://localhost:7681`, not the
+  `ts.net` address. Nothing to set up.
 - CLI keys are limited to a fixed list; prompts, file paths and `@` searches are passed as
   arguments, never as part of a shell command.
 - Push goes through Google's push service (Web Push on Android). The content is encrypted end to
@@ -360,7 +364,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | File | What |
 | --- | --- |
 | `server.js` | the server: static files, the API, terminals, alerts |
-| `guard.js` | which requests are allowed (Host/Origin), and which agent names and session ids reach a CLI |
+| `guard.js` | which requests are allowed (Host/Origin, and which account or device sent them), and which agent names and session ids reach a CLI |
 | `alerts.js` | which status changes send an alert |
 | `clis.js` | which agent CLIs run, and which session each holds |
 | `titles.js` | a CLI's session name from its pane title |
@@ -378,6 +382,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | Problem | Fix |
 | --- | --- |
 | The page says `{"error":"forbidden"}` | The guard refused the request's Host/Origin: open the app by its `https://<pc>.<tailnet>.ts.net` address, not the IP. |
+| The page says "Only for the account it runs as…" | On the PC, open `http://localhost:7681` in your own account. On the phone, check that Tailscale is connected. |
 | The page doesn't load at all | Is the phone connected in Tailscale? Does `systemctl --user status agent-console` show it running and `tailscale serve status` show the proxy? |
 | "This app cannot be installed" | Chrome on Android builds an app package through Google, which can't reach a private address. Use **Add to Home screen → Create shortcut**. |
 | "Notifications are blocked" | Allow notifications for the site (Chrome → ⋮ → Settings → Site settings → Notifications) and for Chrome (Android Settings → Apps → Chrome), then tap Turn on again. |
@@ -409,7 +414,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 npm test
 ```
 
-`test/guard.test.js` checks which requests are allowed and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
+`test/guard.test.js` checks which requests are allowed (also from which account) and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
 the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one sending through the installed CodeCompanion's own prompt and queue), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
