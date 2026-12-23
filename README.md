@@ -43,7 +43,7 @@ One tab for the agents running now and the sessions you can open (below them, se
   when it was opened from Sessions, else "New session". Chat and CLI screens show the
   same name in their header.
 - A Neovim chat's **⋯** button: **Open chat**, **Close the chat in Neovim** (the session stays with
-  the agent) and **Delete…** (after a confirm, as in Sessions). A chat with nothing sent yet (a
+  the agent; while it works, or with unsent or queued text in Neovim, it asks first) and **Delete…** (after a confirm, as in Sessions). A chat with nothing sent yet (a
   **New** you changed your mind about) shows **Delete** with no confirm: there's nothing to lose,
   and if its agent hasn't made a session yet, closing the chat is all it takes. One whose session is
   still loading, or with unsent text in Neovim's prompt, isn't empty: it asks first.
@@ -130,8 +130,8 @@ when several run; each is named by its folder and tmux session):
     picker, removes; refused while agy still has it open).
   - A session open in a CLI (**Terminal** chip) offers **Show terminal**, **Open as a Neovim chat**
     and **Delete…**; the last two close the CLI first, after a confirm (only the CLI quits: a shell
-    you started it from stays). When that Neovim's chat can't make way (see **Open chat**), the CLI
-    stays open too.
+    you started it from stays). When that Neovim can't do its part (it doesn't answer, or its chat
+    can't make way, see **Open chat**), the CLI stays open too.
 - **Open project**: your sesh projects (running tmux sessions, `sesh.toml`, zoxide; searchable).
   Picking one that isn't running starts its tmux session with sesh, exactly as `C-a C-a` does (same
   session name, the console and editor windows, Neovim restoring its saved chats), but without
@@ -163,6 +163,7 @@ when several run; each is named by its folder and tmux session):
 - **Kill the session** (the bin next to the session picker), after a confirm: `tmux kill-session`, so it is gone
   on the desktop too, with every window in it (Neovims, agent CLIs, shells). The tab moves on to
   another session, and the session's agents leave the Agents list.
+- When the session shown is renamed or ends on the PC, the tab moves on to the first one listed.
 - Keys: **Esc**, **Esc×2**, **C-a** (the tmux prefix), **Ctrl** (applies to the next key you type),
   **Tab**, **Spc** (the Neovim leader), arrows, **Enter**, and one to bring up the phone keyboard.
 - Swipe to scroll: tmux's history in a shell (copy mode), Neovim's buffer in Neovim.
@@ -352,6 +353,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 - **Updates**: every API answer carries the server's start time (`X-Build`); an open app that sees
   it change (the server was restarted with new code) reloads itself, so the phone never runs old
   code. Drafts are kept.
+- **Data**: an open chat is read again every 1.5 s; API answers are gzipped.
 - **Alerts**: every 5 s the server compares each agent's status with the last one and pushes on
   "needs you" and on "finished".
 
@@ -409,7 +411,7 @@ npm test
 
 `test/guard.test.js` checks which requests are allowed and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
-the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, one with fake chats, one for `@` files), `test/popup.test.js` (runs `nvim --headless --clean`)
+the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one sending through the installed CodeCompanion's own prompt and queue), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.

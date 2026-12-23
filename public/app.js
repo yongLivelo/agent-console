@@ -378,7 +378,12 @@ function chatView(id) {
   const here = () => view.firstElementChild === page;
   const msgs = document.getElementById("msgs");
   let commands = null;
-  const loadCommands = async () => (commands ||= await api(`chat/${id}/commands`));
+  // kept once the agent's are in: a new chat's arrive a few seconds after it connects
+  const loadCommands = async () => {
+    const c = commands || (await api(`chat/${id}/commands`));
+    if (c.agent.length) commands = c;
+    return c;
+  };
   const filter = (list, q) => list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()));
   const { box } = composer(document.getElementById("form"), {
     id,
@@ -878,7 +883,17 @@ function sessionsSection() {
     const remove = () => (a.sessionId ? act("delete", { agent: a.adapter, sessionId: a.sessionId, title: a.title }, { pid: a.pid, done: after("Deleted") }) : close("Deleted"));
     const actions = [
       { label: "Open chat", kind: "primary", run: () => (location.hash = "#chat/" + a.id) },
-      { label: "Close the chat in Neovim", run: () => close("Chat closed") },
+      {
+        label: "Close the chat in Neovim",
+        run: !(a.working || a.unsent)
+          ? () => close("Chat closed")
+          : () =>
+              sheet({
+                title: "Close this chat?",
+                text: `${name} (${a.agent}) stays with its agent, but ${[a.working && "the turn in progress stops", a.unsent && "its unsent or queued text in Neovim is lost"].filter(Boolean).join(" and ")}.`,
+                actions: [{ label: "Close the chat", kind: "danger", run: () => close("Chat closed") }],
+              }),
+      },
     ];
     if (a.sessionId || a.empty)
       actions.push({
@@ -1181,7 +1196,7 @@ async function termView() {
       return;
     }
     noSessions = false;
-    if (!list.some((s) => s.name === termSession)) termSession = list[0].name;
+    if (!list.some((s) => s.name === termSession)) (termSession = list[0].name), connect(); // renamed or ended: show the one now named
     const opts = list.map((s) => `<option${s.name === termSession ? " selected" : ""}>${esc(s.name)}</option>`).join("");
     if (sel.dataset.opts !== opts) sel.innerHTML = sel.dataset.opts = opts; // a rebuild every poll would close it while you pick
     const s = list.find((x) => x.name === termSession);
@@ -1194,13 +1209,13 @@ async function termView() {
   sel.onchange = () => ((termSession = sel.value), connect(), refresh());
   document.getElementById("kill").onclick = () =>
     termSession &&
-    killSheet(termSession, async () => {
+    killSheet(termSession, () => {
       termSession = null;
-      if (await refresh()) connect();
+      refresh();
     });
   const listed = await refresh();
   if (!el.isConnected) return; // left the tab meanwhile: the next view's poll must stay
-  if (listed && (ws?.readyState !== 1 || new URL(ws.url).searchParams.get("session") !== termSession)) connect();
+  if (listed && (!(ws?.readyState <= 1) || new URL(ws.url).searchParams.get("session") !== termSession)) connect();
   poll(refresh, 3000);
 }
 

@@ -30,6 +30,16 @@ test("fences, inline code, bold, headings, lists and quotes", () => {
   assert.equal(md("one\ntwo"), "<p>one<br>two</p>");
 });
 
+test("a fence under a list item is code, and only its own closing line ends it", () => {
+  const li = (n, text) => `<ol><li value="${n}">${text}</li></ol>`;
+  // its own indent goes, the code's stays
+  assert.equal(md("1. x\n   ```sh\n   rm -rf build/**/x **y**\n     z\n   ```\n2. y"), li(1, "x") + "<pre>rm -rf build/**/x **y**\n  z</pre>" + li(2, "y"));
+  assert.equal(md("1. ```sh\n   ls\n   ```\n**b**"), li(1, "") + "<pre>ls</pre><p><b>b</b></p>");
+  assert.equal(md("```md\n1. x\n   ```sh\n   ls\n   ```\n```\n**b**"), "<pre>1. x\n   ```sh\n   ls\n   ```</pre><p><b>b</b></p>");
+  assert.equal(md("````md\n```\nx\n```\n````\n**b**"), "<pre>```\nx\n```</pre><p><b>b</b></p>");
+  assert.equal(md("text\n```js\nlet a"), "<p>text</p><pre>let a</pre>"); // still being written
+});
+
 test("numbered items keep the agent's numbers across blank lines, sub-lists and code", () => {
   const numbers = [...md("1. a\n\n2. b\n   - sub\n3. c\n```\nx\n```\n4. d").matchAll(/<li value="(\d+)">/g)].map((m) => m[1]);
   assert.deepEqual(numbers, ["1", "2", "3", "4"]);

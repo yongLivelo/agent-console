@@ -2,12 +2,14 @@
 // workmux and ps first on its PATH, and fake Neovims that answer every call with their chat list (one test runs a real one).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 
 const ROOT = path.join(import.meta.dirname, "..");
 const skip = !fs.existsSync(path.join(ROOT, "node_modules")) && "run npm install first";
@@ -15,7 +17,7 @@ const PID = 4194999; // over Linux's highest pid: no real process has it
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ac-"));
 const file = (name) => path.join(dir, name);
 const servers = [];
-let child, port, cli;
+let child, port, cli, outside;
 
 const api = async (p, body) => {
   const res = await fetch(`http://127.0.0.1:${port}/api/${p}`, body && { method: "POST", body: JSON.stringify(body) });
@@ -32,7 +34,7 @@ async function fakeNvim(pid, chats, more) {
 
 // a real Neovim on the test's runtime folder; init: Lua it starts with. Kill it when done.
 async function realNvim(init = "", cwd = dir) {
-  const nvim = spawn("nvim", ["--headless", "--clean", "--cmd", `lua ${init}`], { cwd, env: { ...process.env, XDG_RUNTIME_DIR: file("run") }, stdio: "ignore" });
+  const nvim = spawn("nvim", ["--headless", "--clean", "--cmd", `lua ${init}`], { cwd, env: { ...process.env, XDG_RUNTIME_DIR: file("run"), XDG_STATE_HOME: file("state") }, stdio: "ignore" });
   while (!fs.existsSync(file(`run/nvim.${nvim.pid}.0`))) await new Promise((r) => setTimeout(r, 50));
   return nvim;
 }
@@ -42,7 +44,10 @@ before(async () => {
   for (const d of ["bin", "home", "run", "state/agent-console"]) fs.mkdirSync(file(d), { recursive: true });
   const stub = (name, body) => fs.writeFileSync(file(`bin/${name}`), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   cli = spawn("sleep", ["60"]); // stands for a CLI, in tmux with session s2
-  stub("ps", `[ -e "${file("ps-down")}" ] && exit 1\nprintf '10 1 tmux: server\\n${PID} 10 claude\\n${cli.pid} 10 claude\\n'`);
+  outside = spawn("sleep", ["60"]); // a CLI outside tmux, with session s4
+  fs.mkdirSync(file("home/.claude/sessions"), { recursive: true });
+  fs.writeFileSync(file(`home/.claude/sessions/${outside.pid}.json`), JSON.stringify({ sessionId: "s4" }));
+  stub("ps", `[ -e "${file("ps-down")}" ] && exit 1\nprintf '10 1 tmux: server\\n${PID} 10 claude\\n${cli.pid} 10 claude\\n${outside.pid} 1 claude\\n'`);
   stub("workmux", `[ -e "${file("workmux-down")}" ] && exit 1\necho '{"agents":[{"pane_id":"%7","agent_kind":"claude","status":"waiting","workdir":"/p"}]}'`);
   stub("tmux", `echo "$*" >> "${file("tmux.log")}"
 case "$1" in
@@ -54,7 +59,7 @@ case "$1" in
 esac`);
   // nothing listens there: an alert sent by mistake stays on this machine
   fs.writeFileSync(file("state/agent-console/subscriptions.json"), JSON.stringify([{ endpoint: "https://127.0.0.1:1/known", keys: {} }]));
-  await fakeNvim(11, []);
+  await fakeNvim(11, [], { result: "ok" });
   await fakeNvim(12, [], { result: "ok", occupied: "Claude Code is still working" });
   await fakeNvim(22, [{ bufnr: 5, sessionId: "s1", working: false }]);
   const probe = net.createServer();
@@ -72,6 +77,7 @@ after(async () => {
     await once(child, "exit");
   }
   cli?.kill();
+  outside?.kill();
   for (const s of servers) s.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -97,8 +103,8 @@ test("a session is neither opened nor deleted when a Neovim, tmux or ps gives no
   for (const [down, error, expected] of [
     ["ps-down", "", unchecked],
     ["tmux-down", "server exited unexpectedly", unchecked],
-    ["tmux-down", "no server running on /tmp/tmux-1000/default", [undefined, undefined]], // passed on to the (fake) Neovim
-    ["tmux-down", "error connecting to /tmp/tmux-1000/default (No such file or directory)", [undefined, undefined]],
+    ["tmux-down", "no server running on /tmp/tmux-1000/default", ["ok", "ok"]], // passed on to the (fake) Neovim
+    ["tmux-down", "error connecting to /tmp/tmux-1000/default (No such file or directory)", ["ok", "ok"]],
   ]) {
     fs.writeFileSync(file(down), error);
     assert.deepEqual(await results(), expected, `${down} ${error}`);
@@ -111,7 +117,15 @@ test("a session open in a CLI is opened or deleted only once the CLI is closed",
   for (const action of ["open", "delete"]) assert.deepEqual(await api(`nvim/11/${action}`, session), { result: "in_terminal", pane: "p8" });
   // its Neovim's chat can't make way: the CLI isn't closed for nothing
   assert.deepEqual(await api("nvim/12/open", { ...session, close: true }), { result: "occupied", why: "Claude Code is still working" });
+  // nor for a Neovim that doesn't answer, or one that isn't in tmux when a terminal is asked for
+  const silent = net.createServer(() => {});
+  servers.push(silent);
+  await listen(silent, file("run/nvim.45.0"));
+  assert.deepEqual(await api("nvim/45/delete", { ...session, close: true }), { error: "Neovim did not answer" });
+  silent.close();
   assert.equal(cli.signalCode, null);
+  assert.deepEqual(await api("nvim/11/open", { ...session, sessionId: "s4", where: "terminal", close: true }), { result: "no_tmux" });
+  assert.equal(outside.signalCode, null);
   await api("nvim/11/delete", { ...session, close: true });
   assert.equal(cli.signalCode, "SIGTERM");
 });
@@ -203,13 +217,88 @@ test("only a chat with nothing to lose is empty (the phone deletes it without as
     chat({ title = "sent", messages = { { role = "user", content = "hi" } } }),
     chat({ title = "loading", _loading = true, acp_connection = { session_id = "real" } }),
     chat({ title = "loaded", acp_connection = { session_id = "real", _loaded_session = true } }),
-    chat({ title = "unsent text" }, "a draft")`));
+    chat({ title = "unsent text" }, "a draft"),
+    chat({ title = "queued", _btw = "next", messages = { { role = "user", content = "hi" } } })`));
   try {
     const chats = (await api("agents")).filter((a) => a.pid === String(nvim.pid));
-    assert.deepEqual(Object.fromEntries(chats.map((c) => [c.title, c.empty])), { new: true, "new, no split": true, sent: false, loading: false, loaded: false, "unsent text": false });
+    assert.deepEqual(Object.fromEntries(chats.map((c) => [c.title, c.empty])), { new: true, "new, no split": true, sent: false, loading: false, loaded: false, "unsent text": false, queued: false });
+    // closing one that holds unsent or queued text asks first
+    assert.deepEqual(chats.filter((c) => c.unsent).map((c) => c.title).sort(), ["queued", "unsent text"]);
   } finally {
     nvim.kill("SIGKILL");
   }
+});
+
+// A message sent to CHAT, then a "\\" command that adds text to the prompt, with a draft waiting there
+async function sendsAndKeepsDraft(init, sent) {
+  const nvim = await realNvim(init);
+  try {
+    const draft = () => execFileSync("nvim", ["--server", file(`run/nvim.${nvim.pid}.0`), "--remote-expr", "luaeval('CHAT.ui.input:get_prompt()')"], { encoding: "utf8", timeout: 5000 }).trim();
+    const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
+    assert.equal(draft(), "a draft");
+    assert.deepEqual(await api(`chat/${id}/send`, { text: "two\nlines" }), { result: sent });
+    assert.equal(draft(), "a draft");
+    const { text, ...rest } = await api(`chat/${id}/slash`, { name: "now" });
+    assert.deepEqual(rest, { result: "ok", waiting: false });
+    assert.match(text, /\d\d:\d\d/);
+    assert.equal(draft(), "a draft");
+    return await api(`chat/${id}`);
+  } finally {
+    nvim.kill("SIGKILL");
+  }
+}
+
+test("a message and a command's text go out, and the draft in Neovim's prompt stays", { skip }, async () => {
+  const chat = await sendsAndKeepsDraft(`${CHATS("")}
+  CHAT = chat({ title = "t", adapter = { name = "x", formatted_name = "X" } }).chat
+  chats[1] = { chat = CHAT }
+  local prompt = "a draft"
+  CHAT.ui.roles = { user = "Me", llm = function(a) return a.formatted_name end }
+  CHAT.ui.adapter = CHAT.adapter
+  CHAT.ui.format_header = function(_, role) return "## " .. role end
+  CHAT.ui.input.get_prompt = function() return prompt end
+  CHAT.ui.input.clear_prompt = function() prompt = "" end
+  CHAT.ui.input.add_prompt = function(_, text) prompt = prompt == "" and text or prompt .. "\\n" .. text end
+  vim.api.nvim_buf_set_lines(CHAT.bufnr, 0, -1, false, { "## Me", "", "hi", "", "## X", "", "hello" })
+  function CHAT:submit()
+    vim.api.nvim_buf_set_lines(self.bufnr, -1, -1, false, vim.split("## Me\\n\\n" .. prompt, "\\n"))
+    prompt = ""
+  end
+  package.loaded["codecompanion.providers.completion"] = { slash_commands = function() return { { label = "\\\\now" } } end }
+  package.loaded["codecompanion.interactions.chat.slash_commands"] = { run = function(_, c) c.ui.input:add_prompt("12:30") end }`, "ok");
+  assert.deepEqual(chat.messages, [{ role: "user", text: "hi" }, { role: "llm", text: "hello" }, { role: "user", text: "two\nlines" }]);
+});
+
+// The same through the installed CodeCompanion's own prompt, queue and commands, with an agent at work
+// (so nothing is sent): a rename there fails here instead of on the phone.
+const LAZY = path.join(os.homedir(), ".local/share/nvim/lazy");
+const noPlugin = !fs.existsSync(path.join(LAZY, "codecompanion.nvim")) && "plugin not installed";
+test("the installed CodeCompanion still has what sending and reading a chat use", { skip: skip || noPlugin }, async () => {
+  const chat = await sendsAndKeepsDraft(`
+  vim.opt.rtp:append({ "${LAZY}/codecompanion.nvim", "${LAZY}/plenary.nvim" })
+  require("codecompanion")
+  local Chat = require("codecompanion.interactions.chat")
+  local adapter = { name = "x", formatted_name = "X", type = "acp" }
+  local bufnr = vim.api.nvim_create_buf(false, true)
+  local input = require("codecompanion.interactions.chat.ui.input").new({ chat_bufnr = bufnr, on_closed = function() end })
+  local ui = setmetatable({ adapter = adapter, roles = { user = "Me", llm = "X" }, input = input }, { __index = require("codecompanion.interactions.chat.ui") })
+  CHAT = setmetatable({ bufnr = bufnr, adapter = adapter, ui = ui, _turn_in_progress = true }, { __index = Chat })
+  CHAT.prompt = require("codecompanion.interactions.chat.prompt.split").new({ chat = CHAT })
+  Chat.buf_get_chat = function() return { { chat = CHAT } } end
+  input:add_prompt("a draft")
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "## Me", "", "hi", "", "## X", "", "hello" })`, "queued");
+  assert.deepEqual(chat.messages, [{ role: "user", text: "hi" }, { role: "llm", text: "hello" }]);
+  assert.deepEqual([chat.queued].flat(), ["two\nlines"]);
+});
+
+test("answers are compressed for a phone that takes gzip", { skip }, async () => {
+  const get = (headers) =>
+    new Promise((r) => http.get({ port, path: "/api/push/key", headers }, async (res) => r([res.headers["content-encoding"], Buffer.concat(await res.toArray())])));
+  const [, plain] = await get({});
+  const [encoding, body] = await get({ "Accept-Encoding": "gzip, deflate, br" });
+  assert.equal(encoding, "gzip");
+  assert.deepEqual(gunzipSync(body), plain);
+  assert.ok(JSON.parse(plain).key);
 });
 
 test("@ finds files by path, whatever their case, and lists the folder's top level first", { skip }, async () => {

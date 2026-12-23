@@ -10,6 +10,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pipeline } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import pty from "node-pty";
@@ -81,6 +82,8 @@ if package.loaded["codecompanion"] then
     table.insert(out, {
       bufnr = c.bufnr, adapter = c.adapter and c.adapter.name or "", agent = c.adapter and c.adapter.formatted_name or "Agent",
       title = c.title or "", cwd = conn and conn._cwd or vim.fn.getcwd(), working = working(c),
+      -- lost when the chat closes: the phone asks first
+      unsent = typed or c._btw ~= nil,
       sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or typed or c._loading or (conn and conn._loaded_session)),
     })
   end
@@ -577,8 +580,12 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 // a new id per server start: an open app reloads when it changes (see api() in public/app.js)
 const BUILD = String(Date.now());
 function send(res, status, body) {
-  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Build": BUILD });
-  res.end(JSON.stringify(body));
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Build": BUILD };
+  let data = JSON.stringify(body);
+  // an open chat is sent whole every 1.5 s. No req on handle()'s logging wrapper, which reads the text
+  if (/\bgzip\b/.test(res.req?.headers["accept-encoding"])) (data = gzipSync(data)), (headers["Content-Encoding"] = "gzip");
+  res.writeHead(status, headers);
+  res.end(data);
 }
 
 function readJson(req) {
@@ -682,11 +689,12 @@ async function handle(req, res) {
     // open in a CLI: refused, or with close the CLI is quit first (two agents on one session mix it up)
     // pane null: the CLI runs outside tmux, so the phone can't show it, only close it
     if (term && close !== true) return send(res, 200, { result: "in_terminal", pane: term.pane });
-    // ask first whether the chat can open: a refusal after the CLI quit would cost its turn for nothing
-    if (term && s[2] === "open" && where === "nvim") {
+    // ask first whether Neovim can do its part: a refusal after the CLI quit would cost its turn for nothing
+    if (term) {
       const w = await nvimJob(pid, SESSIONS.WHERE, [sessionId]);
       if (w?.result !== "ok") return send(res, 200, w);
-      if (w.occupied) return send(res, 200, { result: "occupied", why: w.occupied });
+      if (where === "terminal" && !w.pane) return send(res, 200, { result: "no_tmux" });
+      if (s[2] === "open" && where === "nvim" && w.occupied) return send(res, 200, { result: "occupied", why: w.occupied });
     }
     if (term && !(await stopCli(term.pid))) return send(res, 200, { result: "cli_stays", pane: term.pane });
     if (where === "terminal") return send(res, 200, await inTerminal(pid, agent, sessionId, close === true, title.slice(0, 500)));

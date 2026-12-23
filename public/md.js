@@ -15,25 +15,36 @@ function inline(text) {
 function md(text) {
   const out = [];
   let list = null;
+  let para = [];
+  let fence = null; // the open one: { indent, ticks, code }
   const close = () => list && (out.push(`</${list}>`), (list = null));
-  text.split(/^```.*$/m).forEach((part, i) => {
-    if (i % 2) return close(), out.push(`<pre>${esc(part.replace(/^\n|\n$/g, ""))}</pre>`);
-    let para = [];
-    const flush = () => para.length && (out.push(`<p>${para.map(inline).join("<br>")}</p>`), (para = []));
-    for (const line of part.split("\n")) {
-      let m;
-      if (!line.trim()) flush(), close();
-      else if ((m = /^#{1,6}\s+(.*)/.exec(line))) flush(), close(), out.push(`<h3>${inline(m[1])}</h3>`);
-      else if ((m = /^\s*(?:[-*]|(\d+)\.)\s+(.*)/.exec(line))) {
-        flush();
-        const kind = m[1] ? "ol" : "ul";
-        if (list !== kind) close(), out.push(`<${kind}>`), (list = kind);
-        out.push(`<li${m[1] ? ` value="${m[1]}"` : ""}>${inline(m[2])}</li>`); // the agent's own number: a blank line or code ends the list
-      } else if ((m = /^>\s?(.*)/.exec(line))) flush(), close(), out.push(`<blockquote>${inline(m[1])}</blockquote>`);
-      else close(), para.push(line);
+  const flush = () => para.length && (out.push(`<p>${para.map(inline).join("<br>")}</p>`), (para = []));
+  const pre = () => (close(), out.push(`<pre>${esc(fence.code.join("\n"))}</pre>`), (fence = null));
+  for (let line of text.split("\n")) {
+    let m;
+    if (fence) {
+      // closed by a bare one at least as long and no deeper: a fence shown inside the code stays code
+      if ((m = /^([ \t]*)(`{3,})\s*$/.exec(line)) && m[1].length <= fence.indent && m[2].length >= fence.ticks) pre();
+      else fence.code.push(line.slice(Math.min(fence.indent, line.search(/\S|$/)))); // without the fence's own indent
+      continue;
     }
-    flush();
-    close();
-  });
+    // under a list item it is indented, or follows the item's marker ("1. ```sh")
+    if ((m = /^([ \t]*(?:(?:[-*]|\d+\.)[ \t]+)?)(`{3,})[^`]*$/.exec(line))) {
+      fence = { indent: m[1].length, ticks: m[2].length, code: [] };
+      line = m[1]; // the marker, if any, is an item of its own
+    }
+    if (!line.trim()) flush(), close();
+    else if ((m = /^#{1,6}\s+(.*)/.exec(line))) flush(), close(), out.push(`<h3>${inline(m[1])}</h3>`);
+    else if ((m = /^\s*(?:[-*]|(\d+)\.)\s+(.*)/.exec(line))) {
+      flush();
+      const kind = m[1] ? "ol" : "ul";
+      if (list !== kind) close(), out.push(`<${kind}>`), (list = kind);
+      out.push(`<li${m[1] ? ` value="${m[1]}"` : ""}>${inline(m[2])}</li>`); // the agent's own number: a blank line or code ends the list
+    } else if ((m = /^>\s?(.*)/.exec(line))) flush(), close(), out.push(`<blockquote>${inline(m[1])}</blockquote>`);
+    else close(), para.push(line);
+  }
+  if (fence) pre(); // still being written
+  flush();
+  close();
   return out.join("");
 }
