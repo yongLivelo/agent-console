@@ -19,6 +19,7 @@ import { allowed, AGENT_NAME, SESSION_ID } from "./guard.js";
 import { matchFiles } from "./files.js";
 import { alertsFor } from "./alerts.js";
 import { cliTitle } from "./titles.js";
+import { KINDS, psTable, paneClis, outsideClis, matchSessions } from "./clis.js";
 import { POPUP, ANSWER } from "./popup.js";
 import * as SESSIONS from "./sessions.js";
 
@@ -36,7 +37,8 @@ function nvimLua(pid, code, args = []) {
     const sock = net.connect(path.join(RUNTIME, `nvim.${pid}.0`));
     const timer = setTimeout(() => (sock.destroy(), reject(new Error("Neovim did not answer"))), 3000);
     const done = (fn, v) => (clearTimeout(timer), sock.destroy(), fn(v));
-    sock.on("error", (e) => done(reject, e));
+    // no socket, or one nobody listens on: that Neovim has quit
+    sock.on("error", (e) => done(reject, ["ENOENT", "ECONNREFUSED"].includes(e.code) ? new Error("Neovim closed") : e));
     sock.on("connect", async () => {
       sock.write(encode([0, 1, "nvim_exec_lua", [code, args]]));
       try {
@@ -44,6 +46,7 @@ function nvimLua(pid, code, args = []) {
           if (msg[0] !== 1 || msg[1] !== 1) continue; // only our response
           return msg[2] ? done(reject, new Error(String(msg[2][1] ?? msg[2]))) : done(resolve, msg[3]);
         }
+        done(reject, new Error("Neovim closed")); // it quit before answering
       } catch (e) {
         done(reject, e);
       }
@@ -236,32 +239,24 @@ const CLIS = {
   agy: ["agy", (id) => ["--conversation", id]],
 };
 
-// Which of these sessions ({ agent, sessionId, title }) run in an agent CLI: sessionId ->
-// { pane: the CLI view's id ("p12"), or null for a CLI outside tmux; pid: the CLI's process }. A pane the phone started carries
-// @agent_session. Other CLIs leave traces: Claude Code writes ~/.claude/sessions/<pid>.json, agy
-// keeps conversations/<id>.db open (any CLI holding a file named after its session shows in
-// /proc/<pid>/fd), and OpenCode, which leaves neither, is matched by its pane title.
+// Which of these sessions ({ agent, sessionId, title }) run in an agent CLI (matchSessions in clis.js).
+// A pane the phone started carries @agent_session. Other CLIs leave traces: Claude Code writes
+// ~/.claude/sessions/<pid>.json, agy keeps conversations/<id>.db open (any CLI holding a file named
+// after its session shows in /proc/<pid>/fd), and OpenCode, which leaves neither, is matched by its
+// pane title.
 // shortcut: Codex is untested (not logged in here): found only if it holds a file named after its
 // session open; check what it leaves once it is logged in.
 async function cliSessions(sessions) {
-  const map = new Map();
-  for (const p of [...(await cliPanes()), ...(await outsideClis())]) {
-    const mine = sessions.filter((x) => x.agent === KINDS[p.kind][0]);
-    let found = p.session ? [p.session] : [];
-    if (!found.length && mine.length) {
-      const traces = [];
-      for (const pid of p.procs) {
-        traces.push(await fs.promises.readFile(path.join(os.homedir(), ".claude/sessions", `${pid}.json`), "utf8").catch(() => ""));
-        for (const fd of await fs.promises.readdir(`/proc/${pid}/fd`).catch(() => [])) traces.push(await fs.promises.readlink(`/proc/${pid}/fd/${fd}`).catch(() => ""));
-      }
-      const text = traces.join("\n");
-      found = mine.filter((x) => text.includes(x.sessionId)).map((x) => x.sessionId);
-      const title = !found.length && p.kind === "opencode" && cliTitle(p.pane_title, "", KINDS.opencode, os.hostname());
-      if (title) found = mine.filter((x) => x.title === title).map((x) => x.sessionId);
-    }
-    for (const id of found) map.set(id, { pane: p.pane_id ? "p" + p.pane_id.slice(1) : null, pid: p.cli });
+  const [panes, table] = await Promise.all([tmuxPanes(), processes()]);
+  const clis = [...paneClis(panes, table), ...outsideClis(table)].filter((p) => sessions.some((x) => x.agent === KINDS[p.kind][0]));
+  const traces = new Map();
+  for (const pid of clis.flatMap((p) => p.procs)) {
+    const claude = await fs.promises.readFile(path.join(os.homedir(), ".claude/sessions", `${pid}.json`), "utf8").catch(() => "");
+    const files = [];
+    for (const fd of await fs.promises.readdir(`/proc/${pid}/fd`).catch(() => [])) files.push(await fs.promises.readlink(`/proc/${pid}/fd/${fd}`).catch(() => ""));
+    traces.set(pid, { claude, files });
   }
-  return map;
+  return matchSessions(clis, sessions, traces, os.hostname());
 }
 
 // Quit a CLI (SIGTERM to the CLI only: a shell it runs in stays) and wait up to 5 s for it to go.
@@ -355,15 +350,14 @@ const withChat = (pid, r) => (r?.bufnr != null ? { ...r, chat: `${pid}-${r.bufnr
 
 // ---- workmux: its hooks report every agent CLI in tmux (claude, opencode, codex, agy) ----
 
-const KINDS = { claude: ["claude_code", "Claude Code"], opencode: ["opencode", "OpenCode"], codex: ["codex", "Codex"], agy: ["agy", "Antigravity"] };
-
+let lastWorkmux = []; // the last answer: with none, a failed call would make every working CLI look finished
 async function workmuxAgents() {
   try {
     // timeout(1), not execFile's: it kills workmux's own tmux calls too, which a hung tmux server would leave stuck
     const { stdout } = await run("timeout", ["10", "workmux", "status", "--all", "--json"], { env: { ...process.env, TMUX: "" } });
-    return JSON.parse(stdout).agents || [];
+    return (lastWorkmux = JSON.parse(stdout).agents || []);
   } catch {
-    return [];
+    return lastWorkmux;
   }
 }
 
@@ -381,69 +375,13 @@ function toCli(a) {
 // prompt (until then it counts as done).
 async function cliAgents(wm) {
   const byPane = new Map(wm.map((a) => [a.pane_id, a]));
-  return (await cliPanes()).map((p) =>
+  return paneClis(...(await Promise.all([tmuxPanes(), processes()]))).map((p) =>
     toCli({ status: "done", workdir: p.workdir, ...byPane.get(p.pane_id), pane_id: p.pane_id, saved_title: p.saved_title, pane_title: p.pane_title, agent_kind: p.kind }),
   );
 }
 
-// tmux panes running an agent CLI: { pane_id, workdir, session (@agent_session), saved_title,
-// pane_title, kind (its command), cli (its pid), procs (it and the processes under it) }.
-async function cliPanes() {
-  const [panes, { children, comms, tree }] = await Promise.all([
-    tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{pane_title}").catch(() => ""),
-    psTable(),
-  ]);
-  // the CLI under a pane's shell, maybe behind a launcher (node, fish -c); a few levels deep is enough.
-  // Never inside Neovim: the agents its chats start are not CLIs you typed into.
-  const cliUnder = (pid, depth = 0) => {
-    for (const c of children.get(pid) || []) {
-      if (c.comm === "nvim") continue;
-      if (Object.hasOwn(KINDS, c.comm)) return c;
-      const found = depth < 3 && cliUnder(c.pid, depth + 1);
-      if (found) return found;
-    }
-  };
-  const once = new Set(); // grouped sessions list a pane once per session
-  return panes
-    .split("\n")
-    .map((l) => l.split("\t"))
-    .filter(([pane]) => /^%\d+$/.test(pane || "") && !once.has(pane) && once.add(pane))
-    .flatMap(([pane_id, pid, workdir, session, saved_title, ...title]) => {
-      // the pane's own process is the CLI in a window the phone started (startCli)
-      const cli = Object.hasOwn(KINDS, comms.get(pid)) ? { pid, comm: comms.get(pid) } : cliUnder(pid);
-      // pane_title last: a title may hold a tab
-      return cli ? [{ pane_id, workdir, session, saved_title, pane_title: title.join("\t"), kind: cli.comm, cli: Number(cli.pid), procs: tree(cli.pid) }] : [];
-    });
-}
-
-// The process table: children (ppid -> [{ pid, comm }]), comms (pid -> comm), parents (pid ->
-// ppid), and tree(pid): it and every process under it.
-async function psTable() {
-  const ps = await run("ps", ["-eo", "pid=,ppid=,comm="]).then((r) => r.stdout, () => "");
-  const children = new Map();
-  const comms = new Map();
-  const parents = new Map();
-  for (const line of ps.split("\n")) {
-    const [pid, ppid, comm] = line.trim().split(/\s+/);
-    if (!children.has(ppid)) children.set(ppid, []);
-    children.get(ppid).push({ pid, comm });
-    comms.set(pid, comm);
-    parents.set(pid, ppid);
-  }
-  const tree = (pid) => [Number(pid), ...(children.get(pid) || []).flatMap((c) => tree(c.pid))];
-  return { children, comms, parents, tree };
-}
-
-// Agent CLIs outside tmux (a plain terminal window): { kind, cli, procs }, as cliPanes has them.
-// Not under tmux, Neovim (its chats' agents) or another CLI (its own helpers).
-async function outsideClis() {
-  const { comms, parents, tree } = await psTable();
-  const inside = (pid) => {
-    for (let p = parents.get(pid); p && p !== "0"; p = parents.get(p)) if (comms.get(p) === "nvim" || comms.get(p)?.startsWith("tmux") || Object.hasOwn(KINDS, comms.get(p))) return true;
-    return false;
-  };
-  return [...comms].filter(([pid, comm]) => Object.hasOwn(KINDS, comm) && !inside(pid)).map(([pid, comm]) => ({ kind: comm, cli: Number(pid), procs: tree(pid) }));
-}
+const tmuxPanes = () => tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{pane_title}").catch(() => "");
+const processes = () => run("ps", ["-eo", "pid=,ppid=,comm="]).then((r) => psTable(r.stdout), () => psTable(""));
 
 async function cliAgent(id) {
   return (await cliAgents(await workmuxAgents())).find((a) => a.id === id);
@@ -707,6 +645,9 @@ async function handle(req, res) {
     // open in a CLI: refused, or with close the CLI is quit first (two agents on one session mix it up)
     const term = (await cliSessions([{ agent, sessionId, title }])).get(sessionId);
     if (where === "terminal" && term?.pane) return send(res, 200, { result: "ok", pane: term.pane });
+    // a chat in another Neovim (the plugin only sees its own): never opened twice or deleted under it
+    const other = (await agents()).find((a) => a.kind === "nvim" && a.sessionId === sessionId && a.pid !== pid);
+    if (other) return send(res, 200, { result: "other_nvim", chat: other.id });
     // pane null: the CLI runs outside tmux, so the phone can't show it, only close it
     if (term && close !== true) return send(res, 200, { result: "in_terminal", pane: term.pane });
     if (term && !(await stopCli(term.pid))) return send(res, 200, { result: "cli_stays", pane: term.pane });
@@ -769,8 +710,11 @@ async function handle(req, res) {
     if (req.method === "GET" && m[2] === "files") return send(res, 200, matchFiles(await filesIn(a.cwd), url.searchParams.get("q") || ""));
     if (req.method !== "POST") return send(res, 405, { error: "method" });
     if (m[2] === "send") {
-      const { text } = await readJson(req);
+      const { text, anyway } = await readJson(req);
       if (typeof text !== "string" || !text.trim()) return send(res, 400, { error: "empty prompt" });
+      // Enter would pick the selected choice of an open menu (a permission's "Yes"); not refused for
+      // good, as the status can be out of date
+      if (a.status === "waiting" && anyway !== true) return send(res, 200, { result: "waiting" });
       await pasteInto(a.pane, text);
       return send(res, 200, { result: "ok" });
     }
@@ -796,6 +740,10 @@ async function handle(req, res) {
     console.log(`session: kill-tmux "${session}"`);
     return send(res, 200, { ok: true });
   }
+  if (req.method === "POST" && p === "/api/push/known") {
+    const { endpoint } = await readJson(req);
+    return send(res, 200, { known: subs.some((s) => s.endpoint === endpoint) });
+  }
   if (req.method === "POST" && p === "/api/push/subscribe") {
     const sub = await readJson(req);
     if (!/^https:\/\//.test(sub?.endpoint) || typeof sub.keys?.p256dh !== "string" || typeof sub.keys?.auth !== "string") return send(res, 400, { error: "bad subscription" });
@@ -819,6 +767,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 server.on("upgrade", (req, socket, head) => upgrade(req, socket, head).catch(() => socket.destroy())); // a bad URL must not crash the server
 async function upgrade(req, socket, head) {
+  socket.on("error", () => socket.destroy()); // reset while tmux is asked below: unhandled, it would crash the server
   if (!allowed(req.headers, PORT)) return socket.destroy();
   const url = new URL(req.url, "http://x");
   const session = url.searchParams.get("session");

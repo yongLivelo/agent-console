@@ -214,7 +214,13 @@ async function alertsCard() {
   const box = document.getElementById("alerts");
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
   const reg = await navigator.serviceWorker.ready;
-  if (Notification.permission === "granted" && (await reg.pushManager.getSubscription())) return;
+  const old = Notification.permission === "granted" && (await reg.pushManager.getSubscription());
+  if (old) {
+    // the server may have lost it (its state files deleted): alerts are off then, start over
+    const { known } = await api("push/known", { endpoint: old.endpoint }).catch(() => ({ known: true })); // offline: can't tell
+    if (known) return;
+    await old.unsubscribe().catch(() => {});
+  }
   if (!document.body.contains(box)) return;
   box.innerHTML = `<div class="card">${icon("bell")}<div><b>Phone alerts</b><p>Get a notification when an agent needs you or finishes.</p></div>
     <button class="btn primary" id="alerts-on">Turn on</button></div>`;
@@ -238,7 +244,8 @@ async function alertsCard() {
 // A textarea that grows, plus menus for what a trigger at the start of a word offers:
 // "/" the agent's commands, "@" files and folders, "\" CodeCompanion's commands (Neovim chats).
 // sources: { "/": async (q) => [{ name, description }], "@": …, "\\": … }; pick(trigger, item)
-// returns the text that replaces the trigger and what was typed after it.
+// returns the text that replaces the trigger and what was typed after it. onSend(text) returns false
+// when it wasn't sent after all: the text stays in the box.
 function composer(form, { sources, pick, onSend }) {
   const box = form.querySelector("textarea");
   const menu = form.querySelector(".suggest");
@@ -298,14 +305,15 @@ function composer(form, { sources, pick, onSend }) {
   });
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const text = box.value.trim();
+    const sent = box.value;
+    const text = sent.trim();
     const btn = form.querySelector(".send");
     if (!text || btn.disabled || btn.classList.contains("busy")) return; // busy: a double tap
     hide();
     btn.classList.add("busy");
     try {
-      await onSend(text);
-      box.value = "";
+      if ((await onSend(text)) === false) return;
+      if (box.value.startsWith(sent)) box.value = box.value.slice(sent.length); // keep what was typed meanwhile
       box.dispatchEvent(new Event("input"));
     } catch (e) {
       toast(e.message, { error: true });
@@ -433,7 +441,7 @@ function chatView(id) {
       }
       failing = false;
     } catch (e) {
-      if (!failing) toast(e.message === "chat closed" ? "This chat was closed in Neovim" : "Desktop unreachable", { error: true });
+      if (!failing) toast(["chat closed", "Neovim closed"].includes(e.message) ? "This chat was closed in Neovim" : "Desktop unreachable", { error: true });
       failing = true;
     }
   }, 1500);
@@ -605,9 +613,10 @@ function sessionsSection() {
   async function loadSessions() {
     const pid = sessionsPid;
     const cached = sessionsCache.get(pid);
+    if (!cached) (data = null), (newBtn.disabled = true); // New would still start in the last Neovim's project
     cached ? render(cached) : ((rows.innerHTML = '<div class="row skel"></div>'.repeat(3)), rows.setAttribute("aria-busy", "true"));
     refreshBtn.classList.add("busy");
-    const one = (p) => api(`nvim/${p}/sessions`).then((d) => (d.result === "ok" ? d : Promise.reject(new Error(resultText(d)))));
+    const one = (p) => api(`nvim/${p}/sessions`).then((d) => (d.result === "ok" ? { ...d, pid: p } : Promise.reject(new Error(resultText(d)))));
     try {
       const d = pid === "all" ? await allSessions(one) : await one(pid);
       if (!here() || pid !== sessionsPid) return;
@@ -661,7 +670,7 @@ function sessionsSection() {
   }
 
   // Run a sessions API call (one at a time), then go where it says or explain why not
-  async function act(path, body, { done, where, pid = sessionsPid } = {}) {
+  async function act(path, body, { done, where, pid }) {
     if (busy) return;
     busy = true;
     toast(path === "delete" ? "Deleting…" : path === "close" ? "Closing…" : "Opening…");
@@ -678,6 +687,12 @@ function sessionsSection() {
             { label: path === "delete" ? "Close the CLI and delete" : "Close the CLI and open", kind: path === "delete" ? "danger" : "primary", run: () => act(path, { ...body, close: true }, { done, where, pid }) },
             r.pane && { label: "Show terminal", run: () => (location.hash = "#chat/" + r.pane) },
           ].filter(Boolean),
+        });
+      if (r.result === "other_nvim")
+        return sheet({
+          title: "Open in another Neovim",
+          text: `This session is a chat in another Neovim. Close it there first to ${path === "delete" ? "delete it" : "open it here"}.`,
+          actions: [{ label: "Go to the chat", kind: "primary", run: () => (location.hash = "#chat/" + r.chat) }],
         });
       if (r.result === "in_neovim")
         return sheet({
@@ -701,7 +716,8 @@ function sessionsSection() {
   }
 
   function sessionSheet(x) {
-    const pid = x.pid ?? sessionsPid; // All projects: the Neovim the session was listed by
+    // the Neovim that listed it, not sessionsPid: Open project may have picked another meanwhile
+    const pid = x.pid ?? data.pid;
     const open = (where) => act("open", { agent: x.agent, sessionId: x.sessionId, title: x.title, where }, { where, pid });
     const meta = `${x.cwd ? `${base(x.cwd)} · ` : ""}${x.label}${x.updatedAt ? ` · ${when(x.updatedAt)}` : ""}`;
     // an agent that can't delete gets no Delete (it would close the CLI for nothing)
@@ -818,16 +834,17 @@ function sessionsSection() {
   }
 
   function newSheet() {
+    const { pid, cwd, agents, terminal } = data; // the list shown, even if another Neovim is picked meanwhile
     let where = "nvim";
-    const inTmux = !!current()?.pane;
+    const inTmux = !!nvimList.find((n) => n.pid === pid)?.pane;
     const seg = `<div class="seg" role="group" aria-label="Where">
       <button type="button" data-where="nvim" aria-pressed="true">Neovim chat</button>
       <button type="button" data-where="terminal" aria-pressed="false"${inTmux ? "" : " disabled"}>Terminal</button></div>`;
     sheet({
       title: "New chat",
-      text: `In ${base(data.cwd)}. Pick an agent.`,
+      text: `In ${base(cwd)}. Pick an agent.`,
       body: seg,
-      actions: data.agents.map((a) => ({ label: a.label, data: { agent: a.name }, run: () => act("new", { agent: a.name, where }, { where }) })),
+      actions: agents.map((a) => ({ label: a.label, data: { agent: a.name }, run: () => act("new", { agent: a.name, where }, { where, pid }) })),
       onOpen(d) {
         d.querySelectorAll("[data-where]").forEach(
           (b) =>
@@ -835,7 +852,7 @@ function sessionsSection() {
               where = b.dataset.where;
               d.querySelectorAll("[data-where]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
               // only agents with a CLI open in a terminal
-              d.querySelectorAll("[data-agent]").forEach((o) => (o.disabled = where === "terminal" && !data.terminal.includes(o.dataset.agent)));
+              d.querySelectorAll("[data-agent]").forEach((o) => (o.disabled = where === "terminal" && !terminal.includes(o.dataset.agent)));
             }),
         );
       },
@@ -925,7 +942,20 @@ function cliView(id) {
     // the CLI shows its own "/" menu in the terminal; "@" files come from the pane's folder
     sources: { "@": async (q) => fileItems(await api(`pane/${id}/files?q=${encodeURIComponent(q)}`)) },
     pick: (trigger, item) => `@${item.name} `,
-    onSend: (text) => api(`pane/${id}/send`, { text }),
+    async onSend(text) {
+      const { result } = await api(`pane/${id}/send`, { text });
+      if (result !== "waiting") return;
+      const anyway = await new Promise((resolve) =>
+        sheet({
+          title: "It's waiting for an answer. Send anyway?",
+          text: "Sending presses Enter, which can pick the selected choice of its question, a permission's Yes too. Answer it first with the keys or in the terminal.",
+          actions: [{ label: "Send anyway", kind: "danger", run: () => resolve(true) }],
+          onOpen: (d) => d.addEventListener("close", () => resolve(false)), // Cancel, Back; after run()
+        }),
+      );
+      if (!anyway) return false;
+      await api(`pane/${id}/send`, { text, anyway: true });
+    },
   });
   (async () => {
     try {

@@ -93,7 +93,8 @@ One tab for the agents running now and the sessions you can open (below them, se
   input, like a mouse wheel on the desktop (needs tmux `mouse on`).
 - Keys **1 2 3 ↑ ↓ Enter Esc** for the CLI's menus and permission prompts.
 - A message box: the text is pasted into the CLI and Enter is pressed (multi-line prompts arrive
-  as one). `@` offers files from the CLI's folder and inserts `@path`; `/` is inserted as is (the
+  as one). While the CLI needs you, the app asks before sending: Enter could pick the selected
+  choice of its question. `@` offers files from the CLI's folder and inserts `@path`; `/` is inserted as is (the
   CLI shows its own command menu in the terminal above).
 - Status from workmux (working / needs you / done), with Stop (Esc) and Answer.
 
@@ -140,9 +141,11 @@ when several run; each is named by its folder and tmux session):
   reused instead).
 - **One place at a time**: a session open as a chat isn't opened in a terminal too, and one running
   in a CLI isn't opened as a chat or deleted while the CLI runs: the app offers to close the other
-  one first (a turn in progress stops). Two agents writing one session would mix it up. CLIs you
-  started yourself count too: Claude Code is recognised by `~/.claude/sessions/<pid>.json`, agy by
-  the conversation file it keeps open, OpenCode by its pane title (the session's name).
+  one first (a turn in progress stops). One open as a chat in another Neovim is neither opened nor
+  deleted: the app offers to go to that chat. Two agents writing one session would mix it up. CLIs you
+  started yourself count too: Claude Code is recognised by `~/.claude/sessions/<pid>.json` (it follows
+  `/clear`), agy by the conversation file it keeps open, OpenCode by its pane title (the
+  session's name).
 - Resume commands: `claude --resume <id>`, `opencode --session <id>`, `codex resume <id>`,
   `agy --conversation <id>`.
 
@@ -272,7 +275,7 @@ On the phone, close and reopen the app (or pull to refresh) to load a new versio
 | --- | --- |
 | Port (default 7681) | `PORT` environment variable: `systemctl --user edit agent-console` → `[Service]` `Environment=PORT=…`, then `tailscale serve --bg <port>` |
 | Fonts sent to the phone | `STATIC` in `server.js` (`/usr/share/fonts/...` paths from `ttf-jetbrains-mono` and `otf-atkinsonhyperlegiblemono-nerd`) |
-| Push keys and phones that turned alerts on | `~/.local/state/agent-console/` (`vapid.json`, `subscriptions.json`; delete them to start over) |
+| Push keys and phones that turned alerts on | `~/.local/state/agent-console/` (`vapid.json`, `subscriptions.json`; delete them and restart the service to start over: the app then shows the **Turn on** card again) |
 | Colors, spacing, motion | the variables at the top of `public/style.css` |
 | Agent badges (CC, OC, CX, AG) | `BADGES` in `public/app.js` |
 | Keys under a CLI and in the Terminal tab | `CLI_KEYS` in `server.js`, the `.quick` and `.keys` buttons in `public/app.js` |
@@ -320,8 +323,8 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
   session the phone opens is loaded hidden, and its history is drawn when the phone first reads the
   chat (Neovim draws a hidden chat's history only when it is shown). "Open in terminal" runs the CLI
   as the command of a new tmux window (`new-window -d`, so the desktop stays where it is) and marks
-  the pane with `@agent_session`. For CLIs started by hand the app reads their own traces (see
-  Features → Sessions); closing one sends SIGTERM to the CLI process only.
+  the pane with `@agent_session`. For CLIs started by hand, and Claude Code always, the app reads
+  their own traces (see Features → Sessions); closing one sends SIGTERM to the CLI process only.
 - **Deleting** runs the plugin's `delete_session` (codecompanion-agents.nvim 313fc91 or later):
   `session/delete` to the agent, or for agy its conversation files and `conversation_summaries.db`
   rows, as agy's `f4` does. A Neovim started before that plugin version answers "restart it".
@@ -348,6 +351,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | `guard.js` | which requests are allowed (Host/Origin), and which agent names and session ids reach a CLI |
 | `files.js` | `@` file matching |
 | `alerts.js` | which status changes send an alert |
+| `clis.js` | which agent CLIs run, and which session each holds |
 | `titles.js` | a CLI's session name from its pane title |
 | `popup.js` | the Lua that shows Neovim's open popup to the phone and answers it |
 | `sessions.js` | the Lua for Sessions (codecompanion-agents.nvim's picker helpers) |
@@ -394,7 +398,8 @@ npm test
 ```
 
 `test/guard.test.js` checks which requests are allowed and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
-answer becomes HTML (and the Markdown it renders), `test/files.test.js` the `@` file matching, `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/popup.test.js` (runs `nvim --headless --clean`)
+answer becomes HTML (and the Markdown it renders), `test/files.test.js` the `@` file matching, `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
+the real server with stand-ins for tmux, workmux and Neovim, `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.
