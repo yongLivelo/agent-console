@@ -16,7 +16,6 @@ import pty from "node-pty";
 import * as webpush from "web-push";
 import { encode, decodeMultiStream } from "@msgpack/msgpack";
 import { allowed, AGENT_NAME, SESSION_ID } from "./guard.js";
-import { matchFiles } from "./files.js";
 import { alertsFor } from "./alerts.js";
 import { cliTitle } from "./titles.js";
 import { KINDS, psTable, paneClis, outsideClis, matchSessions } from "./clis.js";
@@ -74,12 +73,15 @@ if package.loaded["codecompanion"] then
   for _, e in ipairs(require("codecompanion.interactions.chat").buf_get_chat()) do
     local c = e.chat
     local conn = c.acp_connection
-    -- empty: nothing sent or loaded yet, as codecompanion-agents.nvim's is_used() tells
+    -- empty: nothing to lose, the phone deletes it without asking. Nothing sent or loaded, as
+    -- codecompanion-agents.nvim's is_used() tells, no session still loading, no unsent text
     local sent = vim.iter(c.messages or {}):any(function(m) return m.role == "user" and m.content ~= "" end)
+    local input = c.ui.input
+    local typed = input and vim.api.nvim_buf_is_loaded(input.bufnr) and input:get_prompt() ~= ""
     table.insert(out, {
       bufnr = c.bufnr, adapter = c.adapter and c.adapter.name or "", agent = c.adapter and c.adapter.formatted_name or "Agent",
       title = c.title or "", cwd = conn and conn._cwd or vim.fn.getcwd(), working = working(c),
-      sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or (conn and conn._loaded_session)),
+      sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or typed or c._loading or (conn and conn._loaded_session)),
     })
   end
 end
@@ -457,17 +459,15 @@ async function sessions() {
   return [...map].map(([name, windows]) => ({ name, windows }));
 }
 
-// "@" completion: files and folders under a chat's folder, as codecompanion-agents.nvim lists them
-// (fd: .gitignore applies, folders end in "/", at most 10000), cached 10 s per folder.
-const fileCache = new Map();
-async function filesIn(cwd) {
-  const hit = fileCache.get(cwd);
-  if (hit && Date.now() - hit.at < 10000) return hit.files;
-  const args = ["--type", "f", "--type", "d", "--hidden", "--exclude", ".git", "--max-results", "10000"];
-  const { stdout } = await run("fd", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
-  const files = stdout.split("\n").filter(Boolean);
-  fileCache.set(cwd, { at: Date.now(), files });
-  return files;
+// "@" completion: files and folders under a chat's folder, as codecompanion-agents.nvim lists them:
+// fd (.gitignore applies, folders end in "/"; the top level first, which is what a bare "@" shows),
+// ranked by fzf in its own process, as a home folder has hundreds of thousands. -i: a phone keyboard
+// types capitals on its own.
+const FILES = `list() { fd --type f --type d --hidden --exclude .git --exclude .cache "$@"; }
+{ list --max-depth 1; list --min-depth 2 --max-results 500000; } | fzf -i --scheme=path --filter="$1" | head -n 30`;
+async function filesIn(cwd, query) {
+  const { stdout } = await run("timeout", ["10", "sh", "-c", FILES, "sh", query], { cwd });
+  return stdout.split("\n").filter(Boolean);
 }
 
 // Show a pane's window to every client of its session (the desktop too); returns the session.
@@ -705,7 +705,7 @@ async function handle(req, res) {
     if (req.method === "GET" && m[2] === "files") {
       const cwd = await nvimLua(id.pid, CWD, [id.bufnr]);
       if (!cwd) return send(res, 404, { error: "chat closed" });
-      return send(res, 200, matchFiles(await filesIn(cwd), url.searchParams.get("q") || ""));
+      return send(res, 200, await filesIn(cwd, url.searchParams.get("q") || ""));
     }
     if (req.method === "GET" && !m[2]) {
       const chat = await nvimLua(id.pid, READ, [id.bufnr, 40]);
@@ -745,7 +745,7 @@ async function handle(req, res) {
     const a = await cliAgent(m[1]);
     if (!a) return send(res, 404, { error: "agent gone" });
     if (req.method === "GET" && !m[2]) return send(res, 200, a);
-    if (req.method === "GET" && m[2] === "files") return send(res, 200, matchFiles(await filesIn(a.cwd), url.searchParams.get("q") || ""));
+    if (req.method === "GET" && m[2] === "files") return send(res, 200, await filesIn(a.cwd, url.searchParams.get("q") || ""));
     if (req.method !== "POST") return send(res, 405, { error: "method" });
     if (m[2] === "send") {
       const { text, anyway } = await readJson(req);

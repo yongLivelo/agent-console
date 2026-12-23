@@ -45,9 +45,10 @@ One tab for the agents running now and the sessions you can open (below them, se
 - A Neovim chat's **⋯** button: **Open chat**, **Close the chat in Neovim** (the session stays with
   the agent) and **Delete…** (after a confirm, as in Sessions). A chat with nothing sent yet (a
   **New** you changed your mind about) shows **Delete** with no confirm: there's nothing to lose,
-  and if its agent hasn't made a session yet, closing the chat is all it takes.
-- A connection pill (Desktop / Offline), **New** (see Sessions) and, until alerts are on, a card to
-  turn them on.
+  and if its agent hasn't made a session yet, closing the chat is all it takes. One whose session is
+  still loading, or with unsent text in Neovim's prompt, isn't empty: it asks first.
+- A connection pill (Desktop / Offline; a PC that goes silent shows Offline within about 30 s),
+  **New** (see Sessions) and, until alerts are on, a card to turn them on.
 - Refreshes every 3 s while the app is open.
 
 ### Chat (a Neovim chat)
@@ -61,9 +62,10 @@ One tab for the agents running now and the sessions you can open (below them, se
   above the message box:
   - `/`: the agent's commands and skills (what Neovim's `/` lists). Picking one inserts `/name `;
     the agent runs it when the message is sent.
-  - `@`: files and folders in the agent's folder (fd, so `.gitignore` applies), matched by name,
-    path, then letters in order. Picking one inserts `[@path](path)`, which attaches the file (a
-    folder: every file in it) when the message is sent, as in Neovim.
+  - `@`: files and folders in the agent's folder (fd, so `.gitignore` applies; `.cache`
+    folders are left out), the whole path fuzzy-matched by fzf, best first, as in Neovim. Picking one
+    inserts `[@path](path)`, which attaches the file (a folder: every file in it) when the message
+    is sent, as in Neovim.
   - `\`: CodeCompanion's own commands (`\file`, `\buffer`, `\fetch`, `\now`, `\help`, prompts from
     the library...). Picking one runs it in Neovim right away. Text it adds (`\now`, a library prompt)
     lands in the phone's message box. If it asks a choice or a line of text (`vim.ui.select` /
@@ -207,7 +209,7 @@ On an Arch machine with the dotfiles stowed. Steps 1 to 5 are on the PC, 6 and 7
 1. **Packages.**
 
    ```bash
-   sudo pacman -S --needed nodejs npm gcc make python tmux fd tailscale ttf-jetbrains-mono otf-atkinsonhyperlegiblemono-nerd
+   sudo pacman -S --needed nodejs npm gcc make python tmux fd fzf tailscale ttf-jetbrains-mono otf-atkinsonhyperlegiblemono-nerd
    ```
 
    `gcc`, `make` and `python` build node-pty (the terminal). The two font packages are the fonts the
@@ -295,8 +297,8 @@ The Terminal tab is a shell on the PC, so the server is locked down:
 - `guard.js` refuses any request whose Host or Origin isn't this machine or the tailnet, so a web
   page open in the PC's browser can't reach the server (cross-site requests, DNS rebinding,
   WebSockets from another site).
-- CLI keys are limited to a fixed list; prompts and file paths are passed as arguments, never
-  through a shell.
+- CLI keys are limited to a fixed list; prompts, file paths and `@` searches are passed as
+  arguments, never as part of a shell command.
 - Push goes through Google's push service (Web Push on Android). The content is encrypted end to
   end, but Google sees that a notification was sent.
 
@@ -357,7 +359,6 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | --- | --- |
 | `server.js` | the server: static files, the API, terminals, alerts |
 | `guard.js` | which requests are allowed (Host/Origin), and which agent names and session ids reach a CLI |
-| `files.js` | `@` file matching |
 | `alerts.js` | which status changes send an alert |
 | `clis.js` | which agent CLIs run, and which session each holds |
 | `titles.js` | a CLI's session name from its pane title |
@@ -407,8 +408,8 @@ npm test
 ```
 
 `test/guard.test.js` checks which requests are allowed and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
-answer becomes HTML (and the Markdown it renders), `test/files.test.js` the `@` file matching, `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
-the real server with stand-ins for tmux, workmux and Neovim (and a paused real Neovim), `test/popup.test.js` (runs `nvim --headless --clean`)
+answer becomes HTML (and the Markdown it renders), `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
+the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, one with fake chats, one for `@` files), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.

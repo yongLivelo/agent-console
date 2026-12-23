@@ -11,7 +11,9 @@ const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").match
 // id changes), reload so the phone never runs old code against the new server. Drafts are saved.
 let build;
 async function api(p, body) {
-  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  // reads end after 25 s (a PC gone to sleep never answers; a hung tmux makes the server take 20 s);
+  // actions have no limit: opening a project can take 50 s
+  const opts = body === undefined ? { signal: AbortSignal.timeout(25000) } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const res = await fetch("/api/" + p, opts);
   const b = res.headers.get("X-Build");
   if (b && build && b !== build) location.reload();
@@ -263,6 +265,8 @@ function composer(form, { id, sources, pick, onSend }) {
     if (!m || !sources[m[1]]) return hide();
     const mine = ++seq;
     token = { trigger: m[1], query: m[2], start: before.length - m[2].length - 1 };
+    if (m[1] === "@") await new Promise((r) => setTimeout(r, 200)); // each search reads the whole folder: not one per key of a quick word
+    if (mine !== seq || !token) return;
     let items = [];
     try {
       items = await sources[m[1]](m[2]);
@@ -863,8 +867,8 @@ function sessionsSection() {
     });
   }
 
-  // A running Neovim chat: open it, close it, or delete its session. A chat with nothing sent yet
-  // (a New you changed your mind about) is deleted without a confirm: there's nothing to lose.
+  // A running Neovim chat: open it, close it, or delete its session. An empty chat (LIST in
+  // server.js: a New you changed your mind about) is deleted without a confirm: there's nothing to lose.
   function chatSheet(a) {
     if (!a) return;
     const name = a.title || "New session";

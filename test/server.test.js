@@ -30,6 +30,13 @@ async function fakeNvim(pid, chats, more) {
   await listen(server, file(`run/nvim.${pid}.0`));
 }
 
+// a real Neovim on the test's runtime folder; init: Lua it starts with. Kill it when done.
+async function realNvim(init = "", cwd = dir) {
+  const nvim = spawn("nvim", ["--headless", "--clean", "--cmd", `lua ${init}`], { cwd, env: { ...process.env, XDG_RUNTIME_DIR: file("run") }, stdio: "ignore" });
+  while (!fs.existsSync(file(`run/nvim.${nvim.pid}.0`))) await new Promise((r) => setTimeout(r, 50));
+  return nvim;
+}
+
 before(async () => {
   if (skip) return;
   for (const d of ["bin", "home", "run", "state/agent-console"]) fs.mkdirSync(file(d), { recursive: true });
@@ -165,15 +172,64 @@ test("tmux isn't read faster than the phone takes it", { skip }, async () => {
 });
 
 test("a command Neovim was too stuck to take in time never runs late", { skip }, async () => {
-  const nvim = spawn("nvim", ["--headless", "--clean"], { env: { ...process.env, XDG_RUNTIME_DIR: file("run") }, stdio: "ignore" });
+  const nvim = await realNvim();
   try {
-    while (!fs.existsSync(file(`run/nvim.${nvim.pid}.0`))) await new Promise((r) => setTimeout(r, 50));
     nvim.kill("SIGSTOP");
     assert.deepEqual(await api(`nvim/${nvim.pid}/quit`, {}), { result: "error" });
     nvim.kill("SIGCONT");
     await new Promise((r) => setTimeout(r, 1000));
     assert.equal(nvim.exitCode, null); // it didn't quit after the phone was told it failed
     assert.deepEqual(await api(`nvim/${nvim.pid}/quit`, {}), { result: "ok" });
+  } finally {
+    nvim.kill("SIGKILL");
+  }
+});
+
+// CodeCompanion's open chats, as far as the server's Lua reads them; text: unsent, in the prompt (false: no prompt split)
+const CHATS = (chats) => `
+  local function chat(c, text)
+    c.bufnr = vim.api.nvim_create_buf(false, true)
+    c.ui = { input = text ~= false and { bufnr = c.bufnr, get_prompt = function() return text or "" end } or nil }
+    return { chat = c }
+  end
+  local chats = { ${chats} }
+  package.loaded["codecompanion"] = {}
+  package.loaded["codecompanion.interactions.chat"] = { buf_get_chat = function() return chats end }`;
+
+test("only a chat with nothing to lose is empty (the phone deletes it without asking)", { skip }, async () => {
+  const nvim = await realNvim(CHATS(`
+    chat({ title = "new", messages = { { role = "system", content = "x" }, { role = "user", content = "" } } }),
+    chat({ title = "new, no split" }, false),
+    chat({ title = "sent", messages = { { role = "user", content = "hi" } } }),
+    chat({ title = "loading", _loading = true, acp_connection = { session_id = "real" } }),
+    chat({ title = "loaded", acp_connection = { session_id = "real", _loaded_session = true } }),
+    chat({ title = "unsent text" }, "a draft")`));
+  try {
+    const chats = (await api("agents")).filter((a) => a.pid === String(nvim.pid));
+    assert.deepEqual(Object.fromEntries(chats.map((c) => [c.title, c.empty])), { new: true, "new, no split": true, sent: false, loading: false, loaded: false, "unsent text": false });
+  } finally {
+    nvim.kill("SIGKILL");
+  }
+});
+
+test("@ finds files by path, whatever their case, and lists the folder's top level first", { skip }, async () => {
+  const deep = "Projects/app/src/deep/";
+  fs.mkdirSync(file(`proj/${deep}`), { recursive: true });
+  fs.mkdirSync(file("proj/.cache"));
+  fs.mkdirSync(file("proj/many"));
+  for (const f of [`${deep}server.js`, ".cache/server.js", "$(touch pwned)"]) fs.writeFileSync(file(`proj/${f}`), "");
+  for (let i = 0; i < 40; i++) fs.writeFileSync(file(`proj/many/${i}`), "");
+  const nvim = await realNvim(CHATS("chat({})"), file("proj"));
+  try {
+    const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
+    const files = (q) => api(`chat/${id}/files?q=${encodeURIComponent(q)}`);
+    assert.deepEqual(await files("Server.js"), [`${deep}server.js`]);
+    assert.deepEqual(await files("projects/srv"), [`${deep}server.js`]);
+    assert.deepEqual((await files("")).slice(0, 3).sort(), ["$(touch pwned)", "Projects/", "many/"]);
+    assert.equal((await files("")).length, 30);
+    assert.deepEqual(await files("$(touch pwned)"), ["$(touch pwned)"]); // text, not a command
+    assert.equal(fs.existsSync(file("proj/pwned")), false);
+    assert.deepEqual(await files("zzz"), []);
   } finally {
     nvim.kill("SIGKILL");
   }
