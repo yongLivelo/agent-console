@@ -1,5 +1,5 @@
 // The real server.js on a free port, with its own home, state and runtime folders, stand-ins for tmux,
-// workmux and ps first on its PATH, and fake Neovims that answer every call with their chat list.
+// workmux and ps first on its PATH, and fake Neovims that answer every call with their chat list (one test runs a real one).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -159,4 +159,19 @@ test("tmux isn't read faster than the phone takes it", { skip }, async () => {
   ws.on("message", (d) => (got += d.length));
   await once(ws, "close");
   assert.ok(got >= 30000000, `${got}`);
+});
+
+test("a command Neovim was too stuck to take in time never runs late", { skip }, async () => {
+  const nvim = spawn("nvim", ["--headless", "--clean"], { env: { ...process.env, XDG_RUNTIME_DIR: file("run") }, stdio: "ignore" });
+  try {
+    while (!fs.existsSync(file(`run/nvim.${nvim.pid}.0`))) await new Promise((r) => setTimeout(r, 50));
+    nvim.kill("SIGSTOP");
+    assert.deepEqual(await api(`nvim/${nvim.pid}/quit`, {}), { result: "error" });
+    nvim.kill("SIGCONT");
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(nvim.exitCode, null); // it didn't quit after the phone was told it failed
+    assert.deepEqual(await api(`nvim/${nvim.pid}/quit`, {}), { result: "ok" });
+  } finally {
+    nvim.kill("SIGKILL");
+  }
 });

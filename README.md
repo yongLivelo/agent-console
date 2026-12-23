@@ -172,7 +172,10 @@ when several run; each is named by its folder and tmux session):
 - One alert per event: the same alert for the same agent within 20 s is dropped (a question in
   several parts is one "needs you"; if the agent still needs you when the 20 s are over, it alerts
   then), a Neovim's open popup is one "needs you" however many of its
-  chats are busy, and a copy that still arrives replaces the shown notification instead of stacking.
+  chats are busy, and a copy of an alert that still arrives replaces the shown notification instead
+  of stacking. A later alert is a notification of its own, so it buzzes even while an older one is
+  still on the phone.
+- Alerts are sent with high urgency, so Android doesn't hold them back while the phone sleeps.
 - Web Push from the installed app itself: no extra app needed. Turned on once from the card on the
   Agents screen.
 
@@ -308,7 +311,8 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 
 - **Neovim chats**: `server.js` finds each Neovim by its socket and runs small Lua snippets there
   over msgpack-rpc: list the chats, read one, type a prompt into its input and submit, stop, list
-  its commands, run a `\` command, answer a popup.
+  its commands, run a `\` command, answer a popup. A Neovim that doesn't answer within 3 s counts as
+  failed, and a snippet it only gets to later doesn't run.
 - **Popups**: the first time the server looks at a Neovim, it wraps that Neovim's `vim.ui.select` and
   `vim.ui.input` (`popup.js`; again if something replaces them, as snacks does when it loads).
   The wrapper notes the open popup and still opens Neovim's own. An answer from the phone closes
@@ -345,7 +349,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 - **Updates**: every API answer carries the server's start time (`X-Build`); an open app that sees
   it change (the server was restarted with new code) reloads itself, so the phone never runs old
   code. Drafts are kept.
-- **Alerts**: every 2 s the server compares each agent's status with the last one and pushes on
+- **Alerts**: every 5 s the server compares each agent's status with the last one and pushes on
   "needs you" and on "finished".
 
 | File | What |
@@ -380,7 +384,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | A Neovim chat is missing | Neovim must be running with CodeCompanion loaded; its socket is in `$XDG_RUNTIME_DIR`. |
 | Swiping doesn't scroll | tmux needs `set -g mouse on`. |
 | A `\` command did nothing | It is waiting in a Neovim file picker: tap **Finish it**, or open the Terminal tab. |
-| "Needs you" but no card | The popup opened in the first 2 s after Neovim started, before the server wrapped it, or it is not a `vim.ui` popup: tap **Answer** to finish it in the Terminal tab. |
+| "Needs you" but no card | The popup opened in the first 5 s after Neovim started, before the server wrapped it, or it is not a `vim.ui` popup: tap **Answer** to finish it in the Terminal tab. |
 | "Already answered in Neovim" | Someone answered it at the desk first; nothing to do. |
 | Sessions: "No Neovim with the AI chat is open" | Sessions need a Neovim started with your config (codecompanion-agents.nvim loaded), e.g. a sesh session's editor window. |
 | Sessions: "codecompanion-agents.nvim changed" | The plugin renamed a function the app uses: run `npm test` (`test/sessions.test.js` names it) and update `sessions.js`. |
@@ -403,7 +407,7 @@ npm test
 
 `test/guard.test.js` checks which requests are allowed and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/files.test.js` the `@` file matching, `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
-the real server with stand-ins for tmux, workmux and Neovim, `test/popup.test.js` (runs `nvim --headless --clean`)
+the real server with stand-ins for tmux, workmux and Neovim (and a paused real Neovim), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.
@@ -414,10 +418,12 @@ The rest was checked by hand against real Neovim chats, CLIs and tmux.
 - Alerts fire even while you're at the desk.
 - A chat that finishes again within 20 s of its last "finished" alert (a quick follow-up) sends no
   second one.
+- The server looks every 5 s: a turn that starts and ends between two looks sends no "finished", and
+  an agent you answer that needs you again before the next look sends no second "needs you".
 - A CLI counts as "done" until its first prompt (that's when workmux hears of it).
 - Opening a CLI agent shows its window on the desktop too; a window with several panes shows them
   all.
-- A popup that opens in the first 2 s after Neovim starts (before the server first looks at it)
+- A popup that opens in the first 5 s after Neovim starts (before the server first looks at it)
   shows only in Neovim.
 - An agent CLI's own questions and approvals stay in its terminal (Answer opens it there).
 - The `/` menu lists Neovim chats' commands only; in a CLI, its own menu shows in the terminal.

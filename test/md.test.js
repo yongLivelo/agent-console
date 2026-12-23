@@ -25,7 +25,12 @@ test("fences, inline code, bold, headings, lists and quotes", () => {
   assert.equal(md("```js\nlet a = 1 < 2;\n```"), "<pre>let a = 1 &lt; 2;</pre>");
   assert.equal(md("use `**x**` and **bold**"), "<p>use <code>**x**</code> and <b>bold</b></p>");
   assert.equal(md("## Title"), "<h3>Title</h3>");
-  assert.equal(md("- a\n- b\n\n1. c"), "<ul><li>a</li><li>b</li></ul><ol><li>c</li></ol>");
+  assert.equal(md("- a\n- b\n\n1. c"), "<ul><li>a</li><li>b</li></ul><ol><li value=\"1\">c</li></ol>");
   assert.equal(md("> quoted"), "<blockquote>quoted</blockquote>");
   assert.equal(md("one\ntwo"), "<p>one<br>two</p>");
+});
+
+test("numbered items keep the agent's numbers across blank lines, sub-lists and code", () => {
+  const numbers = [...md("1. a\n\n2. b\n   - sub\n3. c\n```\nx\n```\n4. d").matchAll(/<li value="(\d+)">/g)].map((m) => m[1]);
+  assert.deepEqual(numbers, ["1", "2", "3", "4"]);
 });

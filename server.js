@@ -33,6 +33,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- Neovim: each instance listens on $XDG_RUNTIME_DIR/nvim.<pid>.0 (msgpack-rpc) ----
 
 function nvimLua(pid, code, args = []) {
+  // a stuck Neovim runs what it was sent once it wakes: not after the phone was told it failed (then you'd send it twice)
+  const inTime = `do local s, us = vim.uv.gettimeofday() if s * 1000 + us / 1000 > ${Date.now() + 3000} then error("too late") end end `;
   return new Promise((resolve, reject) => {
     const sock = net.connect(path.join(RUNTIME, `nvim.${pid}.0`));
     const timer = setTimeout(() => (sock.destroy(), reject(new Error("Neovim did not answer"))), 3000);
@@ -40,7 +42,7 @@ function nvimLua(pid, code, args = []) {
     // no socket, or one nobody listens on: that Neovim has quit
     sock.on("error", (e) => done(reject, ["ENOENT", "ECONNREFUSED"].includes(e.code) ? new Error("Neovim closed") : e));
     sock.on("connect", async () => {
-      sock.write(encode([0, 1, "nvim_exec_lua", [code, args]]));
+      sock.write(encode([0, 1, "nvim_exec_lua", [inTime + code, args]]));
       try {
         for await (const msg of decodeMultiStream(sock)) {
           if (msg[0] !== 1 || msg[1] !== 1) continue; // only our response
@@ -436,7 +438,7 @@ function parseId(id) {
 
 // ---- tmux ----
 
-// timeout: a hung tmux server must not leave a new stuck child behind on every 2 s alert check
+// timeout: a hung tmux server must not leave a new stuck child behind on every alert check
 async function tmux(...args) {
   const { stdout } = await run("tmux", args, { env: { ...process.env, TMUX: "" }, timeout: 10000 });
   return stdout.trim();
@@ -511,11 +513,12 @@ webpush.setVapidDetails("mailto:agent-console@localhost", vapid.publicKey, vapid
 let subs = fs.existsSync(subsFile) ? JSON.parse(fs.readFileSync(subsFile, "utf8")) : [];
 const saveSubs = () => saveJson(subsFile, subs);
 
+// urgency: Android may hold back a normal one while the phone sleeps
 async function push(payload) {
   const gone = [];
   await Promise.all(
     subs.map((s) =>
-      webpush.sendNotification(s, JSON.stringify(payload)).catch((e) => {
+      webpush.sendNotification(s, JSON.stringify(payload), { urgency: "high" }).catch((e) => {
         if (e.statusCode === 404 || e.statusCode === 410) gone.push(s.endpoint); // unsubscribed
         else console.error("push:", e.statusCode || e.message);
       }),
@@ -527,11 +530,11 @@ async function push(payload) {
 // Alerts on status changes: waiting = needs you, working/waiting -> done = turn finished.
 // shortcut: they fire even while you sit at the desk; reuse codecompanion-agents' on_screen() check
 // (via agent-notify) if that gets annoying.
-// Each alert is logged (journalctl --user -u agent-console) and tagged per agent and kind: a phone
-// that gets one twice shows it once (the copy replaces it without buzzing).
+// Each alert is logged (journalctl --user -u agent-console) and has a tag of its own: a phone that
+// gets one twice shows it once (the copy replaces it without buzzing), and a later one always buzzes.
 const lastStatus = new Map();
 const sentAlerts = new Map();
-let checking = false; // a check can outlast 2 s (a hung tmux): never two at once, nor an old result after a new one
+let checking = false; // a check can outlast 5 s (a hung tmux): never two at once, nor an old result after a new one
 setInterval(async () => {
   if (checking) return;
   checking = true;
@@ -540,13 +543,13 @@ setInterval(async () => {
   if (!list) return;
   for (const { agent: a, kind } of alertsFor(lastStatus, list, Date.now(), sentAlerts)) {
     const where = path.basename(a.cwd || "");
-    const msg = { url: `/#chat/${a.id}`, tag: `${a.id} ${kind}` };
+    const msg = { url: `/#chat/${a.id}`, tag: `${a.id} ${kind} ${Date.now()}` };
     if (kind === "waiting") Object.assign(msg, { title: `${a.agent} needs you · ${where}`, body: a.title || "Waiting for your answer" });
     else Object.assign(msg, { title: `${a.agent} finished · ${where}`, body: a.title || "Turn finished" });
     console.log(`alert: ${kind} ${a.id} ${a.agent} · ${where} · ${a.title || ""}`);
     push(msg).catch((e) => console.error("push:", e.message)); // unhandled, a failed save would crash the server
   }
-}, 2000);
+}, 5000); // each check starts workmux, ps and tmux: every 2 s took about 10% of a CPU core all day
 
 // ---- HTTP ----
 

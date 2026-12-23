@@ -412,6 +412,7 @@ function chatView(id) {
     if (!here()) return;
     try {
       const c = await api("chat/" + id);
+      if (!here()) return; // left meanwhile
       const [, color] = badge(c.adapter, c.agent);
       document.getElementById("title").textContent = c.title || "New session";
       Object.assign(document.getElementById("agent"), { textContent: `${c.agent} · ${base(c.cwd)}`, style: `color:${color}` });
@@ -441,6 +442,7 @@ function chatView(id) {
       }
       failing = false;
     } catch (e) {
+      if (!here()) return;
       if (!failing) toast(["chat closed", "Neovim closed"].includes(e.message) ? "This chat was closed in Neovim" : "Desktop unreachable", { error: true });
       failing = true;
     }
@@ -938,7 +940,16 @@ function cliView(id) {
     ${composerHtml([["/", "Commands"], ["@", "Files"]])}`;
   const page = view.firstElementChild;
   const here = () => view.firstElementChild === page;
-  const key = (k) => api(`pane/${id}/keys`, { key: k }).catch((e) => toast(e.message, { error: true }));
+  // one at a time: Enter must not overtake the ↓ before it. When a key fails, those tapped after it
+  // aren't sent: Enter without its ↓ picks the wrong choice.
+  let lastKey = Promise.resolve();
+  const key = (k) => {
+    const sent = (lastKey = lastKey.then(() => api(`pane/${id}/keys`, { key: k })));
+    sent.catch((e) => {
+      toast(e.message, { error: true });
+      if (lastKey === sent) lastKey = Promise.resolve();
+    });
+  };
   composer(document.getElementById("form"), {
     // the CLI shows its own "/" menu in the terminal; "@" files come from the pane's folder
     sources: { "@": async (q) => fileItems(await api(`pane/${id}/files?q=${encodeURIComponent(q)}`)) },
@@ -973,12 +984,14 @@ function cliView(id) {
     if (!here()) return;
     try {
       const a = await api("pane/" + id);
+      if (!here()) return; // left meanwhile
       const [, color] = badge(a.adapter, a.agent);
       document.getElementById("title").textContent = a.title || "New session";
       Object.assign(document.getElementById("agent"), { textContent: `${a.agent} · CLI · ${base(a.cwd)}`, style: `color:${color}` });
       showStatus(a);
       failing = false;
     } catch (e) {
+      if (!here()) return;
       if (!failing) toast(e.message === "agent gone" ? "This agent has exited" : "Desktop unreachable", { error: true });
       failing = true;
     }

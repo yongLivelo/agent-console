@@ -28,7 +28,7 @@ function md(text) {
         flush();
         const kind = m[1] ? "ol" : "ul";
         if (list !== kind) close(), out.push(`<${kind}>`), (list = kind);
-        out.push(`<li>${inline(m[2])}</li>`);
+        out.push(`<li${m[1] ? ` value="${m[1]}"` : ""}>${inline(m[2])}</li>`); // the agent's own number: a blank line or code ends the list
       } else if ((m = /^>\s?(.*)/.exec(line))) flush(), close(), out.push(`<blockquote>${inline(m[1])}</blockquote>`);
       else close(), para.push(line);
     }

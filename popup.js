@@ -2,7 +2,7 @@
 // vim.ui.select / vim.ui.input. Wrap both (once, and again if something replaces them) so the phone
 // sees the open one and can answer it; Neovim still shows it. popup() is what the phone gets.
 // shortcut: popups are per Neovim, not per chat: every chat of that Neovim shows the open one.
-// shortcut: a popup opened before the first poll after Neovim starts is not seen (poll is 2s).
+// shortcut: a popup opened before the first poll after Neovim starts is not seen (poll is 5s).
 export const POPUP = `
 local S = _G.__agent_console or { seq = 0 }
 _G.__agent_console = S
