@@ -218,12 +218,16 @@ test("only a chat with nothing to lose is empty (the phone deletes it without as
     chat({ title = "loading", _loading = true, acp_connection = { session_id = "real" } }),
     chat({ title = "loaded", acp_connection = { session_id = "real", _loaded_session = true } }),
     chat({ title = "unsent text" }, "a draft"),
+    chat({ title = "restoring", _loading = true, _restore_entry = { draft = "a draft" } }),
+    chat({ title = "restored", _loaded = { draft = "a draft" }, acp_connection = { session_id = "real", _loaded_session = true } }),
+    chat({ title = "drawing", _drawing = { draft = "a draft" }, acp_connection = { session_id = "real", _loaded_session = true } }),
+    chat({ title = "restored, no draft", _loaded = {}, acp_connection = { session_id = "real", _loaded_session = true } }),
     chat({ title = "queued", _btw = "next", messages = { { role = "user", content = "hi" } } })`));
   try {
     const chats = (await api("agents")).filter((a) => a.pid === String(nvim.pid));
-    assert.deepEqual(Object.fromEntries(chats.map((c) => [c.title, c.empty])), { new: true, "new, no split": true, sent: false, loading: false, loaded: false, "unsent text": false, queued: false });
-    // closing one that holds unsent or queued text asks first
-    assert.deepEqual(chats.filter((c) => c.unsent).map((c) => c.title).sort(), ["queued", "unsent text"]);
+    assert.deepEqual(Object.fromEntries(chats.map((c) => [c.title, c.empty])), { new: true, "new, no split": true, sent: false, loading: false, loaded: false, "unsent text": false, restoring: false, restored: false, drawing: false, "restored, no draft": false, queued: false });
+    // closing one that holds unsent or queued text asks first, also a restored one whose draft isn't in its prompt yet
+    assert.deepEqual(chats.filter((c) => c.unsent).map((c) => c.title).sort(), ["drawing", "queued", "restored", "restoring", "unsent text"]);
   } finally {
     nvim.kill("SIGKILL");
   }

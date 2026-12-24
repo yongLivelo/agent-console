@@ -79,11 +79,13 @@ if package.loaded["codecompanion"] then
     local sent = vim.iter(c.messages or {}):any(function(m) return m.role == "user" and m.content ~= "" end)
     local input = c.ui.input
     local typed = input and vim.api.nvim_buf_is_loaded(input.bufnr) and input:get_prompt() ~= ""
+    -- a restored chat's draft goes into its prompt only once its history is drawn; codecompanion-agents.nvim holds it until then
+    local restored = c._loaded or c._drawing or (c._loading and c._restore_entry) or {}
     table.insert(out, {
       bufnr = c.bufnr, adapter = c.adapter and c.adapter.name or "", agent = c.adapter and c.adapter.formatted_name or "Agent",
       title = c.title or "", cwd = conn and conn._cwd or vim.fn.getcwd(), working = working(c),
       -- lost when the chat closes: the phone asks first
-      unsent = typed or c._btw ~= nil,
+      unsent = typed or c._btw ~= nil or (restored.draft or "") ~= "",
       sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or typed or c._loading or (conn and conn._loaded_session)),
     })
   end
