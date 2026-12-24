@@ -7,6 +7,19 @@ as the desktop, and sends a push notification when an agent needs me or finishes
 It is a PWA (a web app installed to the launcher, opening without browser bars), served by a small
 Node server on the PC and reached only over my Tailscale network.
 
+> **Built for my own setup.** It needs Linux with systemd, tmux and Tailscale. Some features also
+> need other tools, two of them projects of mine:
+>
+> | Tool | Without it |
+> | --- | --- |
+> | [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) in Neovim | no Neovim chats, only CLI agents and the terminal |
+> | [codecompanion-agents.nvim](https://github.com/yongLivelo/codecompanion-agents.nvim) (mine) | open Neovim chats still show, but Sessions doesn't work |
+> | [workmux](https://github.com/raine/workmux) | CLI agents still show, but always as "done" |
+> | [sesh](https://github.com/joshmedeski/sesh) | Open project doesn't work |
+> | Lockout (mine, private for now) | nothing changes: it is an Android blocker that can also open this app |
+>
+> How they connect: [dotfiles](https://github.com/yongLivelo/dotfiles#how-my-projects-fit-together).
+
 ## Contents
 
 - [Features](#features)
