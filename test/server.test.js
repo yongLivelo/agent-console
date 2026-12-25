@@ -18,6 +18,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ac-"));
 const file = (name) => path.join(dir, name);
 const servers = [];
 let child, port, cli, outside;
+let output = ""; // what the server printed
 
 const api = async (p, body) => {
   const res = await fetch(`http://127.0.0.1:${port}/api/${p}`, body && { method: "POST", body: JSON.stringify(body) });
@@ -37,6 +38,29 @@ async function realNvim(init = "", cwd = dir) {
   const nvim = spawn("nvim", ["--headless", "--clean", "--cmd", `lua ${init}`], { cwd, env: { ...process.env, XDG_RUNTIME_DIR: file("run"), XDG_STATE_HOME: file("state") }, stdio: "ignore" });
   while (!fs.existsSync(file(`run/nvim.${nvim.pid}.0`))) await new Promise((r) => setTimeout(r, 50));
   return nvim;
+}
+
+// Google's side of the mic: the token request, then the phone's WebSocket. It keeps what it was sent.
+const KEY = "a-test-key";
+const google = { status: 200, asked: [], sockets: [], audio: 0, ended: 0, delay: 0 };
+async function startGoogle() {
+  const { WebSocketServer } = await import("ws");
+  google.server = http.createServer(async (req, res) => {
+    google.asked.push({ url: req.url, key: req.headers["x-goog-api-key"], body: JSON.parse(Buffer.concat(await req.toArray())) });
+    res.writeHead(google.status);
+    res.end(JSON.stringify(google.status === 200 ? { name: "auth_tokens/one" } : { error: { message: `bad key ${KEY}` } }));
+  });
+  servers.push(google.server);
+  await new Promise((r) => google.server.listen(0, "127.0.0.1", r));
+  new WebSocketServer({ server: google.server }).on("connection", (ws) => {
+    google.sockets.push(ws);
+    ws.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      if (m.setup) setTimeout(() => ws.send(Buffer.from('{"setupComplete":{}}')), google.delay); // Google sends its JSON as binary
+      if (m.realtimeInput?.audio) (google.audio += 1), (google.last = m.realtimeInput.audio);
+      if (m.realtimeInput?.audioStreamEnd) google.ended += 1;
+    });
+  });
 }
 
 before(async () => {
@@ -66,8 +90,10 @@ esac`);
   await listen(probe, 0);
   port = probe.address().port;
   await new Promise((r) => probe.close(r));
-  const env = { ...process.env, PORT: port, HOME: file("home"), XDG_STATE_HOME: file("state"), XDG_RUNTIME_DIR: file("run"), PATH: `${file("bin")}:${process.env.PATH}` };
+  await startGoogle();
+  const env = { ...process.env, GEMINI_URL: `http://127.0.0.1:${google.server.address().port}`, PORT: port, HOME: file("home"), XDG_STATE_HOME: file("state"), XDG_RUNTIME_DIR: file("run"), PATH: `${file("bin")}:${process.env.PATH}` };
   child = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "inherit"] });
+  child.stdout.on("data", (d) => (output += d));
   await once(child.stdout, "data"); // it listens
 });
 
@@ -320,8 +346,8 @@ test("the installed CodeCompanion still has what sending and reading a chat use"
 
 // The phone's page in a headless Chrome; returns js(code), which runs code in the page and gives its result
 const CHROME = "/usr/bin/google-chrome-stable";
-async function openPage(hash) {
-  const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${file("chrome")}`, "--no-first-run", `http://127.0.0.1:${port}/#${hash}`], { env: { ...process.env, HOME: file("home") }, stdio: ["ignore", "ignore", "pipe"] });
+async function openPage(hash, flags = []) {
+  const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${file("chrome")}`, "--no-first-run", ...flags, `http://127.0.0.1:${port}/#${hash}`], { env: { ...process.env, HOME: file("home") }, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   chrome.stderr.on("data", (d) => (log += d));
   while (!/ws:.*\n/.test(log)) await once(chrome.stderr, "data", { signal: AbortSignal.timeout(15000) }); // a Chrome that can't start: fail, not hang
@@ -331,7 +357,7 @@ async function openPage(hash) {
   let calls = 0;
   const js = async (expression) => {
     const id = ++calls;
-    ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }));
     for (;;) {
       const [e] = await once(ws, "message");
       const m = JSON.parse(e.data);
@@ -415,5 +441,188 @@ test("@ finds files by path, whatever their case, and lists the folder's top lev
     assert.deepEqual(await files("zzz"), []);
   } finally {
     nvim.kill("SIGKILL");
+  }
+});
+
+const keyFile = file("home/.config/gemini-api-key");
+const saveKey = (key) => (fs.mkdirSync(path.dirname(keyFile), { recursive: true }), fs.writeFileSync(keyFile, key, { mode: 0o600 }));
+
+test("the mic's token: made only for a POST from the app, for one use of one model, and the key stays on the PC", { skip }, async () => {
+  const ask = async (opts) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/mic`, { method: "POST", body: '{"folder":"my-app"}', ...opts });
+    const text = await res.text();
+    assert.ok(!text.includes(KEY), text);
+    return [res.status, JSON.parse(text)];
+  };
+  fs.rmSync(keyFile, { force: true });
+  assert.match((await ask())[1].error, /No Gemini key/);
+  saveKey(`${KEY}\n`);
+  assert.equal((await ask({ headers: { Origin: "https://evil.example" } }))[0], 403);
+  assert.equal((await ask({ method: "GET", body: undefined }))[0], 404);
+  assert.equal(google.asked.length, 0);
+  for (const [status, error] of [[400, /refused the key/], [403, /refused the key/], [429, /limit/], [500, /didn't answer/]]) {
+    google.status = status;
+    const [code, body] = await ask();
+    assert.equal(code, 502);
+    assert.match(body.error, error);
+  }
+  google.status = 200;
+  saveKey("two\nlines"); // Node's error for a header like that quotes it
+  const bad = await ask();
+  assert.match(bad[1].error, /refused the key/);
+  assert.doesNotMatch(JSON.stringify(bad), /two|lines/);
+  saveKey(KEY);
+  const [, answer] = await ask();
+  assert.match(answer.url, /^ws:.*BidiGenerateContentConstrained\?access_token=auth_tokens%2Fone$/);
+  const { url, key, body } = google.asked.at(-1);
+  assert.deepEqual([url, key, body.uses, body.bidiGenerateContentSetup.model], ["/v1beta/auth_tokens", KEY, 1, "models/gemini-transcribe-live-1"]);
+  assert.ok(Date.parse(body.newSessionExpireTime) - Date.now() <= 60000 && Date.parse(body.expireTime) - Date.now() <= 11 * 60000);
+  const terms = body.bidiGenerateContentSetup.inputAudioTranscription.customVocabulary;
+  assert.ok(terms.includes("CodeCompanion") && terms.includes("my-app"));
+  assert.ok(!output.includes(KEY));
+});
+
+test("the mic writes what is said at the cursor, keeps what is typed, and is off after a stop, a send, a leave, a lock or a lost connection", { skip: skip || (!fs.existsSync(CHROME) && "no Chrome") }, async () => {
+  saveKey(KEY);
+  const nvim = await realNvim(`${CHATS(`chat({ title = "mic" })`)}
+  local c = chats[1].chat
+  c.adapter = { name = "x", formatted_name = "X" }
+  c.ui.roles = { user = "Me", llm = "X" }
+  c.ui.format_header = function(_, role) return "## " .. role end
+  c.ui.input.clear_prompt = function() end
+  c.ui.input.add_prompt = function() end
+  c.submit = function() end`);
+  let page;
+  try {
+    const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
+    page = await openPage(`chat/${id}`, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]);
+    const { js } = page;
+    const until = (what) => js(`(async () => { for (let i = 0; i < 100 && !(${what}); i++) await new Promise((r) => setTimeout(r, 50)); return !!(${what}); })()`);
+    const has = async (value) => assert.ok(await until(`box.value === ${JSON.stringify(value)}`), `${await js("box.value")} / ${value}`);
+    const hear = (...said) => said.forEach((s) => google.sockets.at(-1).send(Buffer.from(JSON.stringify({ serverContent: s }))));
+    const interim = (text) => ({ interimInputTranscription: { text } });
+    const final = (text) => ({ inputTranscription: { text } });
+    const toast = (text) => until(`[...document.querySelectorAll(".toast")].some((t) => t.textContent.includes(${JSON.stringify(text)}))`);
+    const type = (text, from, to = from) => js(`box.setRangeText(${JSON.stringify(text)}, ${from}, ${to}, "end"); box.dispatchEvent(new Event("input"))`);
+    const fill = (text, at = text.length) => js(`box.value = ${JSON.stringify(text)}; box.setSelectionRange(${at}, ${at}); box.dispatchEvent(new Event("input"))`);
+    const off = async (why) => assert.ok(await until(`button.getAttribute("aria-pressed") === "false" && !state.textContent && track.readyState === "ended"`), why);
+    const on = async () => {
+      const before = google.sockets.length;
+      await js(`button.click()`);
+      assert.ok(await until(`state.textContent === "Listening"`), await js(`document.getElementById("toasts").textContent`));
+      assert.equal(google.sockets.length, before + 1);
+      assert.deepEqual(await js(`[button.getAttribute("aria-pressed"), track.readyState]`), ["true", "live"]);
+    };
+    assert.ok(await until(`document.getElementById("mic") && document.getElementById("agent").textContent`));
+    await js(`globalThis.find = () => { box = document.getElementById("prompt"); button = document.getElementById("mic"); state = document.getElementById("mic-state"); }; find();
+      ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (c) => { const s = await ask(c); track = s.getTracks()[0]; return s; }; 0`);
+
+    // at the cursor, in the middle of a text: a changing text replaces itself, the final ones join up
+    await fill("fix bug", 4);
+    google.delay = 3500; // a slow phone network: what is said meanwhile goes out at once, all of it
+    await on();
+    google.delay = 0;
+    assert.ok(await until(`state.textContent === "Listening"`));
+    for (let i = 0; i < 40 && google.audio < 30; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(google.audio >= 30, `${google.audio} pieces`);
+    hear(interim("the"), interim(" the knew"), final("the new"));
+    await has("fix the new bug");
+    hear(interim(" ugly"), final(", ugly"), interim(" and"), final("and old"));
+    await has("fix the new, ugly and old bug");
+    for (let i = 0; i < 100 && !google.last; i++) await new Promise((r) => setTimeout(r, 50));
+    const audio = google.audio;
+    assert.equal(google.last.mimeType, "audio/pcm;rate=16000");
+    assert.equal(Buffer.from(google.last.data, "base64").length, 3200); // 100 ms
+
+    // typed before, after and inside a text that still changes
+    await fill("");
+    hear(interim("open the"));
+    await has("open the");
+    await type("Please ", 0);
+    await type(" thanks", 15);
+    hear(interim("open the red"), interim("open the red door"));
+    await has("Please open the red door thanks");
+    await type("green", 16, 19);
+    hear(interim("open the red door now"), final("Open the red door now."));
+    await has("Please open the green door now. thanks");
+    assert.ok(google.audio > audio);
+
+    // stop: the mic is off at once, the last words still come
+    await fill("");
+    hear(interim("last"));
+    await has("last");
+    const ended = google.ended;
+    await js(`button.click()`);
+    await off("stop");
+    for (let i = 0; i < 40 && google.ended === ended; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(google.ended, ended + 1);
+    hear(final("last words"));
+    await has("last words");
+
+    // sent: what comes after it isn't put back in the box
+    await on();
+    hear(interim("and more"));
+    await has("last words and more");
+    await js(`document.getElementById("send").click()`);
+    await off("send");
+    hear(final("and more."));
+    await has("");
+    await on();
+    await fill("typed");
+    hear(interim("and said")); // held back while you type: sent with it, not left in the box
+    await new Promise((r) => setTimeout(r, 200));
+    await js(`document.getElementById("send").click()`);
+    await off("send while typing");
+    await has("");
+
+    // the connection drops, the session ends: the text stays, and it says why
+    await on();
+    hear(interim("kept"));
+    await has("kept");
+    google.sockets.at(-1).terminate();
+    await off("connection lost");
+    assert.ok(await toast("connection to Google was lost"));
+    await has("kept");
+    await on();
+    google.sockets.at(-1).close(1011, "You exceeded your current quota");
+    await off("limit");
+    assert.ok(await toast("limit"));
+    await on();
+    hear(interim("so far"));
+    await has("kept so far");
+    google.sockets.at(-1).send(Buffer.from('{"goAway":{"timeLeft":"10s"}}'));
+    await off("10 minutes");
+    assert.ok(await toast("10 minutes"));
+    await has("kept so far");
+
+    // the phone is locked
+    await on();
+    await js(`Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); document.dispatchEvent(new Event("visibilitychange")); delete document.visibilityState`);
+    await off("lock");
+
+    // the chat is left: the words are in its draft
+    await on();
+    hear(interim("then left"));
+    await has("kept so far then left");
+    await js(`location.hash = "agents"`);
+    assert.ok(await until(`track.readyState === "ended"`));
+    await js(`location.hash = "chat/${id}"`);
+    assert.ok(await until(`document.getElementById("mic")`));
+    await js(`find()`);
+    await has("kept so far then left");
+
+    // it can't start
+    fs.rmSync(keyFile);
+    await js(`button.click()`);
+    assert.ok(await toast("No Gemini key"));
+    await off("no key");
+    await js(`navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); }; button.click()`);
+    assert.ok(await toast("mic isn't allowed"));
+    await off("not allowed");
+    assert.ok(!output.includes(KEY));
+  } finally {
+    nvim.kill("SIGKILL");
+    if (page?.chrome.kill()) await once(page.chrome, "exit");
   }
 });

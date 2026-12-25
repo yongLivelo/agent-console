@@ -200,6 +200,12 @@ button.row { width: 100%; text-align: left; font: inherit; }
 .send:active { background: #6a90e0; }
 .send.busy svg { animation: spin .8s linear infinite; }
 .send.busy svg path { d: path("M12 3a9 9 0 1 0 9 9"); }
+.mic { flex: none; width: 48px; height: 48px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg); color: var(--fg); display: flex; align-items: center; justify-content: center; transition: background var(--fast), color var(--fast); }
+.mic:active { background: var(--raised); }
+.mic[aria-pressed="true"] { background: var(--red); border-color: var(--red); color: var(--bg-dark); }
+.mic[aria-pressed="false"] svg:last-child, .mic[aria-pressed="true"] svg:first-child { display: none; }
+.mic-state { margin-left: auto; align-self: center; font: 600 13px var(--mono); color: var(--red); }
+.mic-state:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
 .suggest { position: absolute; left: var(--s3); right: var(--s3); bottom: calc(100% + var(--s1)); max-height: min(50vh, 320px); overflow-y: auto; margin: 0; padding: var(--s1); list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r2); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); z-index: 5; animation: pop-in var(--fast) var(--ease); }
 .suggest button { width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; padding: 6px var(--s3); border: 0; border-radius: var(--r1); background: none; text-align: left; }
 .suggest button:active, .suggest button:focus-visible { background: var(--sel); }

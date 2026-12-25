@@ -115,6 +115,25 @@ One tab for the agents running now and the sessions you can open (below them, se
   CLI shows its own command menu in the terminal above).
 - Status from workmux (working / needs you / done), with Stop (Esc) and Answer.
 
+### Speaking (the mic button)
+
+Next to the message box, in Neovim chats and CLI agents. Tap it and speak: the words appear at the
+cursor while I talk; tap again to stop. Nothing is sent until I tap Send, and I can type meanwhile (words wait
+until I pause for a second). The button is red and says **Listening** while the mic is on. The mic goes off
+when I tap stop, send, leave the chat, lock the phone or lose the connection, and after 10 minutes at
+most; the text stays. The language is detected.
+
+It uses Google's `gemini-transcribe-live-1` and needs a Gemini API key on the PC; without one, only
+this button doesn't work. Make one at <https://aistudio.google.com/apikey>, then save it (paste it, press Enter;
+no restart needed):
+
+```bash
+(umask 077; read -rs key; printf '%s\n' "$key" > ~/.config/gemini-api-key)
+```
+
+It costs about $0.0064 per minute. **The audio goes to Google**, straight from the phone; on the free
+tier Google also uses it to improve its products.
+
 ### Sessions (in the Agents tab, under the running agents)
 
 What `<leader>as` does in Neovim, for one Neovim's project (pick the Neovim in the Sessions header
@@ -299,6 +318,7 @@ On the phone, close and reopen the app (or pull to refresh) to load a new versio
 | --- | --- |
 | Port (default 7681) | `PORT` environment variable: `systemctl --user edit agent-console` → `[Service]` `Environment=PORT=…`, then `tailscale serve --bg <port>` |
 | Fonts sent to the phone | `STATIC` in `server.js` (`/usr/share/fonts/...` paths from `ttf-jetbrains-mono` and `otf-atkinsonhyperlegiblemono-nerd`) |
+| Gemini API key, for the mic button | `~/.config/gemini-api-key` ([how to add it](#speaking-the-mic-button)); the words it should know are `TERMS` in `server.js` |
 | Push keys and phones that turned alerts on | `~/.local/state/agent-console/` (`vapid.json`, `subscriptions.json`; delete them and restart the service to start over: the app then shows the **Turn on** card again) |
 | Colors, spacing, motion | the variables at the top of `public/style.css` |
 | Agent badges (CC, OC, CX, AG) | `BADGES` in `public/app.js` |
@@ -320,6 +340,8 @@ The Terminal tab is a shell on the PC, so the server is locked down:
   `ts.net` address. Nothing to set up.
 - CLI keys are limited to a fixed list; prompts, file paths and `@` searches are passed as
   arguments, never as part of a shell command.
+- The Gemini key never leaves the PC, except to Google. For the mic, the phone gets a token that opens one
+  session within a minute, only for that model; asking for one passes the same checks as everything else.
 - Push goes through Google's push service (Web Push on Android). The content is encrypted end to
   end, but Google sees that a notification was sent.
 
@@ -388,6 +410,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | `sessions.js` | the Lua for Sessions (codecompanion-agents.nvim's picker helpers) |
 | `public/index.html`, `app.js`, `style.css` | the app |
 | `public/md.js` | `esc()` and the Markdown renderer for agent answers (escapes everything first) |
+| `public/mic.js`, `public/mic-worklet.js` | The mic button: the sound to Google, and its text into the message box while you type |
 | `public/sw.js` | service worker: shows push notifications, opens the app on tap |
 | `public/manifest.webmanifest`, `icon*.png`, `icon.svg` | what makes it installable |
 | `agent-console.service` | the systemd user service |
@@ -432,7 +455,7 @@ npm test
 
 `test/guard.test.js` checks which requests are allowed (also from which account) and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
-the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one running `\` commands, one sending through the installed CodeCompanion's own prompt and queue) and the chat view in a headless Chrome (skipped without `/usr/bin/google-chrome-stable`), `test/popup.test.js` (runs `nvim --headless --clean`)
+the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one running `\` commands, one sending through the installed CodeCompanion's own prompt and queue) and the chat view and the mic button in a headless Chrome, with a stand-in for Google (skipped without `/usr/bin/google-chrome-stable`), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.

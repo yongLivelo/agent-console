@@ -560,12 +560,49 @@ setInterval(async () => {
   }
 }, 5000); // each check starts workmux, ps and tmux: every 2 s took about 10% of a CPU core all day
 
+// ---- Mic: speech to text by Google (public/mic.js) ----
+
+const GEMINI = process.env.GEMINI_URL || "https://generativelanguage.googleapis.com"; // another one: a stand-in, in the tests
+const TERMS = ["Claude Code", "OpenCode", "Codex", "Antigravity", "Neovim", "CodeCompanion", "tmux", "workmux", "Yazi", "Tailscale"];
+
+// Where the phone connects, with a token that opens one session within a minute, only for this model
+// and these settings. Answers never quote Google's or Node's error, which could hold the key.
+async function micSession(folder) {
+  const key = (await fs.promises.readFile(path.join(os.homedir(), ".config/gemini-api-key"), "utf8").catch(() => "")).trim();
+  if (!key) return { error: "No Gemini key on the PC: the README says how to add one" };
+  const refused = { error: "Google refused the key on the PC" };
+  if (!/^[\w.-]+$/.test(key)) return refused;
+  const after = (minutes) => new Date(Date.now() + minutes * 60000).toISOString();
+  const bidiGenerateContentSetup = {
+    model: "models/gemini-transcribe-live-1",
+    generationConfig: { responseModalities: ["TEXT"] },
+    inputAudioTranscription: { languageCodes: [], customVocabulary: folder ? [...TERMS, folder] : TERMS },
+  };
+  try {
+    const res = await fetch(`${GEMINI}/v1beta/auth_tokens`, {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ uses: 1, newSessionExpireTime: after(1), expireTime: after(11), bidiGenerateContentSetup }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if ([400, 401, 403].includes(res.status)) return refused;
+    if (res.status === 429) return { error: "Google's limit is reached: try again later" };
+    const { name } = await res.json();
+    if (!res.ok || !name) throw new Error();
+    return { url: `${GEMINI.replace(/^http/, "ws")}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(name)}` };
+  } catch {
+    return { error: "Google didn't answer the PC: try again" };
+  }
+}
+
 // ---- HTTP ----
 
 const STATIC = {
   "/": "public/index.html",
   "/app.js": "public/app.js",
   "/md.js": "public/md.js",
+  "/mic.js": "public/mic.js",
+  "/mic-worklet.js": "public/mic-worklet.js",
   "/style.css": "public/style.css",
   "/sw.js": "public/sw.js",
   "/manifest.webmanifest": "public/manifest.webmanifest",
@@ -632,6 +669,11 @@ async function handle(req, res) {
   if (req.method === "GET" && p === "/api/push/key") return send(res, 200, { key: vapid.publicKey });
   if (req.method === "GET" && p === "/api/nvims") return send(res, 200, await nvims());
   if (req.method === "GET" && p === "/api/projects") return send(res, 200, await projects());
+  if (req.method === "POST" && p === "/api/mic") {
+    const { folder } = await readJson(req);
+    const r = await micSession(typeof folder === "string" ? folder.slice(0, 100) : "");
+    return send(res, r.error ? 502 : 200, r);
+  }
   if (req.method === "POST" && p === "/api/projects/open") {
     const { name } = await readJson(req);
     if (typeof name !== "string" || !name) return send(res, 400, { error: "no project" });

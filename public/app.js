@@ -1,6 +1,6 @@
 // Agent Console client. Views, by URL hash: #agents (running agents and a Neovim's sessions),
 // #chat/<pid>-<bufnr> (a Neovim chat), #chat/p<pane> (an agent CLI in tmux), #term (the tmux
-// session). esc() and md() are in md.js.
+// session). esc() and md() are in md.js, the mic button in mic.js.
 const view = document.getElementById("view");
 const tabs = document.getElementById("tabs");
 const base = (p) => String(p || "").replace(/\/+$/, "").split("/").pop();
@@ -51,6 +51,8 @@ const ICONS = {
   keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
   more: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
@@ -248,7 +250,8 @@ async function alertsCard() {
 // sources: { "/": async (q) => [{ name, description }], "@": …, "\\": … }; pick(trigger, item)
 // returns the text that replaces the trigger and what was typed after it. onSend(text) returns false
 // when it wasn't sent after all: the text stays in the box. id: the agent the unsent text is saved for.
-function composer(form, { id, sources, pick, onSend }) {
+// folder(): the agent's, a word the mic should know.
+function composer(form, { id, sources, pick, onSend, folder }) {
   const box = form.querySelector("textarea");
   const menu = form.querySelector(".suggest");
   const grow = () => {
@@ -309,10 +312,11 @@ function composer(form, { id, sources, pick, onSend }) {
   });
   form.onsubmit = async (e) => {
     e.preventDefault();
+    const btn = form.querySelector(".send");
+    if (!box.value.trim() || btn.disabled || btn.classList.contains("busy")) return; // busy: a double tap
+    micOff(); // first: it writes the words it held back while you typed
     const sent = box.value;
     const text = sent.trim();
-    const btn = form.querySelector(".send");
-    if (!text || btn.disabled || btn.classList.contains("busy")) return; // busy: a double tap
     hide();
     btn.classList.add("busy");
     try {
@@ -336,16 +340,18 @@ function composer(form, { id, sources, pick, onSend }) {
       localStorage.setItem(draftKey, box.value);
     } catch {}
   });
+  micButton(form, box, folder);
   return { box, hide };
 }
 
 const composerHtml = (triggers) => `
     <form class="composer" id="form">
       <ul class="suggest" role="listbox" aria-label="Suggestions" hidden></ul>
-      <div class="triggers">${triggers.map(([t, label]) => `<button type="button" class="trig" data-insert="${esc(t)}" aria-label="${label}">${esc(t)}</button>`).join("")}</div>
+      <div class="triggers">${triggers.map(([t, label]) => `<button type="button" class="trig" data-insert="${esc(t)}" aria-label="${label}">${esc(t)}</button>`).join("")}<span class="mic-state" id="mic-state" role="status"></span></div>
       <div class="input-row">
         <label for="prompt" class="sr-only">Message</label>
         <textarea id="prompt" rows="1" placeholder="Message the agent…" enterkeyhint="enter"></textarea>
+        <button type="button" class="mic" id="mic" aria-label="Speak your message" aria-pressed="false">${icon("mic")}${icon("stop")}</button>
         <button class="send" id="send" aria-label="Send">${icon("send")}</button>
       </div>
     </form>`;
@@ -378,6 +384,7 @@ function chatView(id) {
   const here = () => view.firstElementChild === page;
   const msgs = document.getElementById("msgs");
   let commands = null;
+  let cwd = "";
   // kept once the agent's are in: a new chat's arrive a few seconds after it connects
   const loadCommands = async () => {
     const c = commands || (await api(`chat/${id}/commands`));
@@ -387,6 +394,7 @@ function chatView(id) {
   const filter = (list, q) => list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()));
   const { box } = composer(document.getElementById("form"), {
     id,
+    folder: () => base(cwd),
     sources: {
       "/": async (q) => filter((await loadCommands()).agent, q),
       "\\": async (q) => filter((await loadCommands()).neovim, q),
@@ -423,6 +431,7 @@ function chatView(id) {
     try {
       const c = await api("chat/" + id);
       if (!here()) return; // left meanwhile
+      cwd = c.cwd;
       const [, color] = badge(c.adapter, c.agent);
       document.getElementById("title").textContent = c.title || "New session";
       Object.assign(document.getElementById("agent"), { textContent: `${c.agent} · ${base(c.cwd)}`, style: `color:${color}` });
@@ -994,8 +1003,10 @@ function cliView(id) {
       if (lastKey === sent) lastKey = Promise.resolve();
     });
   };
+  let cwd = "";
   composer(document.getElementById("form"), {
     id,
+    folder: () => base(cwd),
     // the CLI shows its own "/" menu in the terminal; "@" files come from the pane's folder
     sources: { "@": async (q) => fileItems(await api(`pane/${id}/files?q=${encodeURIComponent(q)}`)) },
     pick: (trigger, item) => `@${item.name} `,
@@ -1030,6 +1041,7 @@ function cliView(id) {
     try {
       const a = await api("pane/" + id);
       if (!here()) return; // left meanwhile
+      cwd = a.cwd;
       const [, color] = badge(a.adapter, a.agent);
       document.getElementById("title").textContent = a.title || "New session";
       Object.assign(document.getElementById("agent"), { textContent: `${a.agent} · CLI · ${base(a.cwd)}`, style: `color:${color}` });
@@ -1252,6 +1264,7 @@ function route() {
   let [name, id] = (location.hash.slice(1) || "agents").split("/");
   if (name === "sessions") name = "agents"; // the old Sessions tab is part of Agents now
   clearInterval(timer);
+  micOff();
   leave?.();
   leave = null;
   tabs.classList.toggle("hidden", name === "chat");
