@@ -162,7 +162,7 @@ return { agent = agent, neovim = neovim }`;
 
 // Run one of CodeCompanion's "\\" commands on the chat, as picking it from the menu does. Most open a
 // picker or ask for input in Neovim, so it runs after this call has answered.
-const SLASH = `${FIND}
+const SLASH = `${FIND}${POPUP}
 local bufnr, name = ...
 local c = find(bufnr)
 if not c then return "gone" end
@@ -173,17 +173,19 @@ vim.api.nvim_buf_call(bufnr, function()
   end
 end)
 if not item then return "unknown" end
-c._phone_prompt = c.ui.input:get_prompt()
+c._phone_prompt, c._phone_seq = c.ui.input:get_prompt(), S.seq
 vim.schedule(function() require("codecompanion.interactions.chat.slash_commands").run(item, c) end)
 return "ok"`;
 
 // After a "\\" command: the text it added to Neovim's prompt (\\now, a prompt from the library) goes to
 // the phone's message box instead (taken out of Neovim's prompt, which gets back what it held), and
-// whether Neovim now waits in a picker or an input box for the rest of the command.
-const SLASH_RESULT = `${FIND}
+// whether Neovim now waits in a picker for the rest of the command (waiting), or in a popup that the
+// phone shows as a card and answers itself (card).
+const SLASH_RESULT = `${FIND}${POPUP}
 local c = find(...)
 if not c then return false end
-local waiting = vim.api.nvim_win_get_config(0).relative ~= ""
+local card = popup() ~= vim.NIL and S.pending.id > (c._phone_seq or 0) -- not one open from before
+local waiting = not card and vim.api.nvim_win_get_config(0).relative ~= ""
 local before, now = c._phone_prompt, c.ui.input:get_prompt()
 c._phone_prompt = nil
 local added = ""
@@ -192,7 +194,7 @@ if before and now ~= before and now:sub(1, #before) == before then
   c.ui.input:clear_prompt()
   if before ~= "" then c.ui.input:add_prompt(before) end
 end
-return { text = added, waiting = waiting }`;
+return { text = added, waiting = waiting, card = card or nil }`;
 
 // The folder the chat's agent works in, for "@" file completion
 const CWD = `${FIND}
@@ -619,7 +621,8 @@ async function handle(req, res) {
     stream.on("error", () => res.headersSent || send(res, 404, { error: "not found" }));
     stream.on("open", () => {
       const cache = p.startsWith("/fonts/") ? "max-age=604800" : "no-cache";
-      res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Cache-Control": cache });
+      // DENY: another site could show the app in a frame and have you click or type into the terminal
+      res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Cache-Control": cache, "X-Frame-Options": "DENY" });
       pipeline(stream, res, () => {}); // not pipe(): a phone that drops the download would leave the file open
     });
     return;

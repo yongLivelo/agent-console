@@ -62,6 +62,17 @@ answer(outer.id, vim.NIL, "Ünï \\"q\\"")
 flush()
 out.typed, got = got, {}
 
+-- the phone's Cancel: an approval ignores a closed popup, so its own Cancel is picked; a question is closed
+local function cancel(items)
+  local picked
+  vim.ui.select(items, {}, function(it, i) picked = { it and it.label or "closed", i } end)
+  answer(hook().id, vim.NIL, vim.NIL)
+  flush()
+  return picked
+end
+out.approval = cancel({ { label = "Accept", callback = print }, { label = "Cancel", callback = print } })
+out.question = cancel({ { label = "Yes" }, { label = "Cancel" } })
+
 -- something replaces vim.ui.select (snacks loading late): the next look wraps it again
 vim.ui.select = fake("select")
 hook()
@@ -93,8 +104,17 @@ test("the phone sees Neovim's open popup and answers it once", () => {
     assert.equal(out.inner, "Inner");
     assert.equal(out.back, true);
     assert.deepEqual(out.typed, ["{}", '{ \'Ünï "q"\' }']);
+    assert.deepEqual(out.approval, ["Cancel", 2]);
+    assert.deepEqual(out.question, ["closed"]);
     assert.equal(out.rewrapped, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// popup.js knows an approval's Cancel by its label: a rename there fails here instead of on the phone
+const LABELS = path.join(os.homedir(), ".local/share/nvim/lazy/codecompanion.nvim/lua/codecompanion/interactions/chat/tools/labels.lua");
+test("the installed CodeCompanion still calls an approval's Cancel that", { skip: !fs.existsSync(LABELS) && "plugin not installed" }, () => {
+  const lua = `lua local c = dofile("${LABELS}").build_choice("cancel", print) io.stdout:write(c.label, " ", type(c.callback))`;
+  assert.equal(execFileSync("nvim", ["--headless", "--clean", "--cmd", "set rtp+=" + LABELS.split("/lua/codecompanion/")[0], "--cmd", lua, "+q"], { encoding: "utf8", timeout: 20000 }), "Cancel function");
 });

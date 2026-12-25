@@ -90,7 +90,9 @@ One tab for the agents running now and the sessions you can open (below them, se
   card over the message box, with a button per choice or a text box, and Cancel. The popup stays open
   in Neovim too: whichever side answers first wins, and the other side's copy closes. A question
   with several parts comes one card at a time, as in Neovim. A long question shows in full. The
-  "view the diff" choice of an approval is left out (it only works at the desk).
+  "view the diff" choice of an approval is left out (it only works at the desk). Cancel on an
+  approval tells the agent so (closing its popup in Neovim doesn't: the chat's `g1`-`g4` keys still
+  answer it).
 - **Queue a message while the agent works**: it is sent when the turn ends, as a prompt sent in
   Neovim during a turn is (CodeCompanion's queue). Every queued message, sent from here or typed
   in Neovim, shows over the message box until then, and in Neovim's prompt bar.
@@ -310,7 +312,8 @@ The Terminal tab is a shell on the PC, so the server is locked down:
   tailnet, with HTTPS; it is never on the internet. Don't use `tailscale funnel`.
 - `guard.js` refuses any request whose Host or Origin isn't this machine or the tailnet, so a web
   page open in the PC's browser can't reach the server (cross-site requests, DNS rebinding,
-  WebSockets from another site).
+  WebSockets from another site). Nor can one show the app in a frame, to have me click or type into
+  the terminal without knowing.
 - Other accounts on the PC (a guest login) are refused, as the terminal runs as mine: the server looks
   up which account opened each connection. `tailscale serve` runs as root, so its requests count only
   when they come from another device; on the PC itself, open `http://localhost:7681`, not the
@@ -429,7 +432,7 @@ npm test
 
 `test/guard.test.js` checks which requests are allowed (also from which account) and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
-the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one sending through the installed CodeCompanion's own prompt and queue), `test/popup.test.js` (runs `nvim --headless --clean`)
+the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one running `\` commands, one sending through the installed CodeCompanion's own prompt and queue) and the chat view in a headless Chrome (skipped without `/usr/bin/google-chrome-stable`), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.

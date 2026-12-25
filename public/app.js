@@ -400,7 +400,7 @@ function chatView(id) {
         const r = await api(`chat/${id}/slash`, { name: item.name });
         if (r.result !== "ok") throw new Error(r.result === "gone" ? "This chat was closed in Neovim" : `\\${item.name} is not available`);
         if (r.waiting) toast(`\\${item.name} is waiting in Neovim`, { action: { label: "Finish it", run: () => openInTerminal(`chat/${id}/focus`) } });
-        else if (!r.text) toast(`Ran \\${item.name}`);
+        else if (!r.text && !r.card) toast(`Ran \\${item.name}`); // a card shows by itself
         return r.text ? r.text + " " : "";
       } catch (e) {
         toast(e.message, { error: true });
@@ -415,7 +415,7 @@ function chatView(id) {
       throw new Error(why[result] || result);
     },
   });
-  let last = "";
+  let last = null; // not "": an empty chat must replace the loading placeholders too
   let count = 0;
   let failing = false;
   poll(async () => {
@@ -447,7 +447,8 @@ function chatView(id) {
           .join("") || (c.loading ? `<div class="empty"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><p>Loading the session…</p></div>` : "");
       if (html !== last) {
         const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
-        msgs.innerHTML = html || `<div class="empty">${icon("inbox")}<p>No messages yet.</p></div>`;
+        msgs.querySelector(".enter")?.classList.remove("enter");
+        patch(msgs, html || `<div class="empty">${icon("inbox")}<p>No messages yet.</p></div>`);
         if (last && shown.length > count) msgs.lastElementChild?.classList.add("enter");
         if (atBottom || !last) msgs.scrollTop = msgs.scrollHeight;
         last = html;
@@ -480,6 +481,26 @@ function chatView(id) {
     if (!ask.hidden) return ask.querySelector("button, textarea")?.focus();
     toast("Nothing to answer here: it's waiting in Neovim", { action: { label: "Open terminal", run: () => openInTerminal(`chat/${id}/focus`) } });
   };
+}
+
+// Draw html in el, keeping the elements that didn't change: text selected in them, and code and tables
+// scrolled sideways, survive the agent writing on. A growing answer keeps its finished blocks.
+function patch(el, html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const next = [...template.content.childNodes];
+  // only the last messages are sent: drop those that left at the top, or every one would differ. Two in
+  // a row must match: the same question ("continue") can come again and again
+  const first = [...el.children].findIndex((c) => c.isEqualNode(next[0]) && c.nextSibling?.isEqualNode(next[1]));
+  for (let i = 0; i < first; i++) el.firstElementChild.remove();
+  next.forEach((n, i) => {
+    const old = el.childNodes[i];
+    if (!old) el.append(n);
+    else if (old.isEqualNode(n)) return;
+    else if (old.className === "msg llm" && n.className === "msg llm") patch(old, n.innerHTML);
+    else old.replaceWith(n);
+  });
+  while (el.childNodes.length > next.length) el.lastChild.remove();
 }
 
 // Neovim's open popup (an approval, an agent's question, a choice) as a card over the message box:

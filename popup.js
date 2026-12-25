@@ -76,6 +76,13 @@ if text == vim.NIL then text = nil end
 local p = S.pending
 if not p or p.id ~= id then return "stale" end
 if p.kind == "select" and index and not vim.iter(p.choices):any(function(c) return c.index == index end) then return "bad" end
+if p.kind == "select" and not index then
+  -- An approval (its choices carry callbacks) ignores a closed popup, since its keys still answer it at
+  -- the desk: the phone's Cancel is its own Cancel choice, or the agent would wait forever
+  for i, it in ipairs(p.items) do
+    if type(it) == "table" and it.callback and it.label == "Cancel" then index = i end
+  end
+end
 if not p.settle() then return "stale" end
 pcall(function() p.handle:close() end) -- its own cancel callback is ignored: settled above
 vim.schedule(function()

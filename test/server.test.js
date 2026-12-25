@@ -161,6 +161,10 @@ test("the phone can ask whether its push subscription is still known", { skip },
   assert.deepEqual(await api("push/known", { endpoint: "https://127.0.0.1:1/lost" }), { known: false });
 });
 
+test("another site can't show the app in a frame", { skip }, async () => {
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).headers.get("x-frame-options"), "DENY");
+});
+
 test("a connection reset while a terminal opens doesn't stop the server", { skip }, async () => {
   const s = net.connect(port, "127.0.0.1");
   s.write(`GET /term?session=main HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
@@ -233,6 +237,25 @@ test("only a chat with nothing to lose is empty (the phone deletes it without as
   }
 });
 
+test("a command's popup is a card on the phone, and only a picker is finished in Neovim", { skip }, async () => {
+  // as with snacks, an input and a picker each open a float and go into it
+  const nvim = await realNvim(`${CHATS("chat({})")}
+  local function float() vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { relative = "editor", row = 1, col = 1, width = 9, height = 1 }) end
+  vim.ui.input = float
+  local run = { quiet = function() end, ask = function() vim.ui.input({ prompt = "URL" }, print) end, pick = float }
+  package.loaded["codecompanion.providers.completion"] = { slash_commands = function() return vim.tbl_map(function(n) return { label = "\\\\" .. n } end, vim.tbl_keys(run)) end }
+  package.loaded["codecompanion.interactions.chat.slash_commands"] = { run = function(item) run[item.label:sub(2)]() end }`);
+  try {
+    const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
+    const slash = (name) => api(`chat/${id}/slash`, { name });
+    assert.deepEqual(await slash("quiet"), { result: "ok", text: "", waiting: false });
+    assert.deepEqual(await slash("ask"), { result: "ok", text: "", waiting: false, card: true });
+    assert.deepEqual(await slash("pick"), { result: "ok", text: "", waiting: true }); // the open card is not this command's
+  } finally {
+    nvim.kill("SIGKILL");
+  }
+});
+
 // A message sent to CHAT, then a "\\" command that adds text to the prompt, with a draft waiting there
 async function sendsAndKeepsDraft(init, sent) {
   const nvim = await realNvim(init);
@@ -293,6 +316,73 @@ test("the installed CodeCompanion still has what sending and reading a chat use"
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "## Me", "", "hi", "", "## X", "", "hello" })`, "queued");
   assert.deepEqual(chat.messages, [{ role: "user", text: "hi" }, { role: "llm", text: "hello" }]);
   assert.deepEqual([chat.queued].flat(), ["two\nlines"]);
+});
+
+// The phone's page in a headless Chrome; returns js(code), which runs code in the page and gives its result
+const CHROME = "/usr/bin/google-chrome-stable";
+async function openPage(hash) {
+  const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${file("chrome")}`, "--no-first-run", `http://127.0.0.1:${port}/#${hash}`], { env: { ...process.env, HOME: file("home") }, stdio: ["ignore", "ignore", "pipe"] });
+  let log = "";
+  chrome.stderr.on("data", (d) => (log += d));
+  while (!/ws:.*\n/.test(log)) await once(chrome.stderr, "data", { signal: AbortSignal.timeout(15000) }); // a Chrome that can't start: fail, not hang
+  const targets = await (await fetch(`http://${log.match(/ws:\/\/([^/]+)/)[1]}/json`)).json();
+  const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+  await once(ws, "open");
+  let calls = 0;
+  const js = async (expression) => {
+    const id = ++calls;
+    ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    for (;;) {
+      const [e] = await once(ws, "message");
+      const m = JSON.parse(e.data);
+      if (m.id !== id) continue;
+      if (m.error) return js(expression); // the page is still loading
+      if (m.result.exceptionDetails) assert.fail(m.result.exceptionDetails.exception.description);
+      return m.result.result.value;
+    }
+  };
+  return { chrome, js };
+}
+
+test("a chat keeps what is selected and scrolled while the agent writes on, and an empty one says so", { skip: skip || (!fs.existsSync(CHROME) && "no Chrome") }, async () => {
+  const nvim = await realNvim(`${CHATS(`chat({ title = "empty" }), chat({ title = "writing" }), chat({ title = "long" })`)}
+  for _, e in ipairs(chats) do
+    e.chat.adapter = { name = "x", formatted_name = "X" }
+    e.chat.ui.roles = { user = "Me", llm = "X" }
+    e.chat.ui.format_header = function(_, role) return "## " .. role end
+  end
+  local function write(i, lines) vim.api.nvim_buf_set_lines(chats[i].chat.bufnr, -1, -1, false, lines) end
+  local turns = 0
+  local function turn()
+    turns = turns + 1
+    write(3, { "## Me", "", "continue", "", "## X", "", "answer " .. turns, "" })
+  end
+  for _ = 1, 25 do turn() end
+  write(2, { "## Me", "", "select me", "", "## X", "", "\`\`\`", ("wide "):rep(200), "\`\`\`", "" })
+  vim.uv.new_timer():start(0, 300, vim.schedule_wrap(function() write(2, { "one more", "" }) turn() end))`);
+  let page;
+  try {
+    const chats = (await api("agents")).filter((a) => a.pid === String(nvim.pid));
+    const chat = (title) => `chat/${chats.find((c) => c.title === title).id}`;
+    page = await openPage(chat("writing"));
+    // waits in the page until what is true, 10 s at most
+    const until = (what) => page.js(`(async () => { for (let i = 0; i < 100 && !(${what}); i++) await new Promise((r) => setTimeout(r, 100)); return !!(${what}); })()`);
+    assert.ok(await until(`document.querySelector(".msg.llm p")`));
+    await page.js(`code = document.querySelector(".msg pre"); code.scrollLeft = 200; getSelection().selectAllChildren(document.querySelector(".msg.user")); blocks = document.querySelectorAll(".msg.llm p").length`);
+    assert.ok(await until(`document.querySelectorAll(".msg.llm p").length > blocks + 5`)); // two polls or more
+    assert.deepEqual(await page.js(`[document.querySelector(".msg pre").scrollLeft, String(getSelection())]`), [200, "select me"]);
+    // only the last 40 messages are sent: the older ones leave at the top, the same question comes again
+    await page.js(`location.hash = "${chat("long")}"`);
+    assert.ok(await until(`document.querySelectorAll(".msg").length === 40`));
+    await page.js(`answers = () => [...document.querySelectorAll(".msg.llm p")]; oldest = answers()[0].textContent; newest = answers().at(-1); getSelection().selectAllChildren(newest)`);
+    assert.ok(await until(`answers()[0].textContent !== oldest`));
+    assert.ok(await page.js(`newest.isConnected && String(getSelection()) === newest.textContent`));
+    await page.js(`location.hash = "${chat("empty")}"`);
+    assert.ok(await until(`document.getElementById("msgs").textContent === "No messages yet."`));
+  } finally {
+    nvim.kill("SIGKILL");
+    if (page?.chrome.kill()) await once(page.chrome, "exit"); // or it still writes its profile in dir
+  }
 });
 
 test("answers are compressed for a phone that takes gzip", { skip }, async () => {
