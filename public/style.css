@@ -99,6 +99,7 @@ kbd { font: 12px var(--mono); padding: 1px 6px; border-radius: 6px; background: 
 .chip.waiting { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 14%, transparent); }
 .chip.working { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
 .chip.done, .chip.open { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
+.chip.unsent { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 .chip.term { color: var(--cyan); background: color-mix(in srgb, var(--cyan) 12%, transparent); }
 button.row { width: 100%; text-align: left; font: inherit; }
 .new-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s3) 0 10px; }
@@ -182,7 +183,7 @@ button.row { width: 100%; text-align: left; font: inherit; }
 .choice { min-height: 44px; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 10px var(--s3); border-radius: var(--r2); border: 1px solid var(--border); background: var(--bg); text-align: left; transition: background var(--fast), border-color var(--fast); }
 .choice .s-desc { -webkit-line-clamp: unset; }
 .choice:active { background: var(--sel); border-color: var(--blue); }
-.ask textarea { min-height: 48px; max-height: 30vh; resize: none; padding: var(--s3); border: 1px solid var(--border); border-radius: 14px; background: var(--bg); line-height: 1.45; }
+.ask textarea { flex: 1; min-width: 0; min-height: 48px; max-height: 30vh; field-sizing: content; resize: none; padding: var(--s3); border: 1px solid var(--border); border-radius: 14px; background: var(--bg); line-height: 1.45; }
 .ask textarea:focus { outline: none; border-color: var(--blue); }
 .ask-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
 .ask .busy { opacity: .6; }
@@ -206,6 +207,7 @@ button.row { width: 100%; text-align: left; font: inherit; }
 .mic[aria-pressed="false"] svg:last-child, .mic[aria-pressed="true"] svg:first-child { display: none; }
 .mic-state { margin-left: auto; align-self: center; font: 600 13px var(--mono); color: var(--red); }
 .mic-state:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
+p.unsent { margin: 0; font: 600 13px var(--mono); color: var(--red); }
 .suggest { position: absolute; left: var(--s3); right: var(--s3); bottom: calc(100% + var(--s1)); max-height: min(50vh, 320px); overflow-y: auto; margin: 0; padding: var(--s1); list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r2); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); z-index: 5; animation: pop-in var(--fast) var(--ease); }
 .suggest button { width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; padding: 6px var(--s3); border: 0; border-radius: var(--r1); background: none; text-align: left; }
 .suggest button:active, .suggest button:focus-visible { background: var(--sel); }

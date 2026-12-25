@@ -23,8 +23,8 @@ export function psTable(ps) {
 }
 
 // tmux panes (server.js's list-panes format) running an agent CLI: { pane_id, workdir, session
-// (@agent_session), saved_title, pane_title, kind (its command), cli (its pid), procs (it and the
-// processes under it) }.
+// (@agent_session), saved_title, sent (@agent_sent, the last message from the phone), pane_title, kind
+// (its command), cli (its pid), procs (it and the processes under it) }.
 export function paneClis(panes, { children, comms, tree }) {
   // the CLI under a pane's shell, maybe behind a launcher (node, fish -c); a few levels deep is enough.
   // Never inside Neovim: the agents its chats start are not CLIs you typed into.
@@ -41,11 +41,11 @@ export function paneClis(panes, { children, comms, tree }) {
     .split("\n")
     .map((l) => l.split("\t"))
     .filter(([pane]) => /^%\d+$/.test(pane || "") && !once.has(pane) && once.add(pane))
-    .flatMap(([pane_id, pid, workdir, session, saved_title, ...title]) => {
+    .flatMap(([pane_id, pid, workdir, session, saved_title, sent, ...title]) => {
       // the pane's own process is the CLI in a window the phone started (startCli)
       const cli = Object.hasOwn(KINDS, comms.get(pid)) ? { pid, comm: comms.get(pid) } : cliUnder(pid);
       // pane_title last: a title may hold a tab
-      return cli ? [{ pane_id, workdir, session, saved_title, pane_title: title.join("\t"), kind: cli.comm, cli: Number(cli.pid), procs: tree(cli.pid) }] : [];
+      return cli ? [{ pane_id, workdir, session, saved_title, sent, pane_title: title.join("\t"), kind: cli.comm, cli: Number(cli.pid), procs: tree(cli.pid) }] : [];
     });
 }
 

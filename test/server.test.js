@@ -17,11 +17,11 @@ const PID = 4194999; // over Linux's highest pid: no real process has it
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ac-"));
 const file = (name) => path.join(dir, name);
 const servers = [];
-let child, port, cli, outside;
+let child, port, env, cli, outside;
 let output = ""; // what the server printed
 
-const api = async (p, body) => {
-  const res = await fetch(`http://127.0.0.1:${port}/api/${p}`, body && { method: "POST", body: JSON.stringify(body) });
+const api = async (p, body, id, at = port) => {
+  const res = await fetch(`http://127.0.0.1:${at}/api/${p}`, body && { method: "POST", headers: id && { "X-Id": id }, body: JSON.stringify(body) });
   return res.json();
 };
 const listen = (server, where) => new Promise((r) => server.listen(where, r));
@@ -74,9 +74,10 @@ before(async () => {
   stub("ps", `[ -e "${file("ps-down")}" ] && exit 1\nprintf '10 1 tmux: server\\n${PID} 10 claude\\n${cli.pid} 10 claude\\n${outside.pid} 1 claude\\n'`);
   stub("workmux", `[ -e "${file("workmux-down")}" ] && exit 1\necho '{"agents":[{"pane_id":"%7","agent_kind":"claude","status":"waiting","workdir":"/p"}]}'`);
   stub("tmux", `echo "$*" >> "${file("tmux.log")}"
+case "$*" in *" @agent_sent "*) for id; do :; done; echo "$id" > "${file("sent")}" ;; esac
 case "$1" in
   list-panes) [ -e "${file("tmux-down")}" ] && { cat "${file("tmux-down")}" >&2; exit 1; }
-    printf '%%7\\t${PID}\\t/p\\t\\t\\ttopic\\n%%8\\t${cli.pid}\\t/p\\ts2\\t\\ttopic\\n' ;;
+    printf '%%7\\t${PID}\\t/p\\t\\t\\t%s\\ttopic\\n%%8\\t${cli.pid}\\t/p\\ts2\\t\\t\\ttopic\\n' "$(cat "${file("sent")}" 2>/dev/null)" ;;
   attach-session) yes $(printf %01000d 0) | head -c 30000000; touch "${file("all-read")}" ;;
   list-windows) sleep 0.5; printf 'main\\t1\\tsh\\t1\\n' ;;
   load-buffer) cat > /dev/null ;;
@@ -86,16 +87,21 @@ esac`);
   await fakeNvim(11, [], { result: "ok" });
   await fakeNvim(12, [], { result: "ok", occupied: "Claude Code is still working" });
   await fakeNvim(22, [{ bufnr: 5, sessionId: "s1", working: false }]);
+  await startGoogle();
+  env = { ...process.env, GEMINI_URL: `http://127.0.0.1:${google.server.address().port}`, HOME: file("home"), XDG_STATE_HOME: file("state"), XDG_RUNTIME_DIR: file("run"), PATH: `${file("bin")}:${process.env.PATH}` };
+  [child, port] = await startServer();
+  child.stdout.on("data", (d) => (output += d));
+});
+
+async function startServer() {
   const probe = net.createServer();
   await listen(probe, 0);
-  port = probe.address().port;
+  const { port } = probe.address();
   await new Promise((r) => probe.close(r));
-  await startGoogle();
-  const env = { ...process.env, GEMINI_URL: `http://127.0.0.1:${google.server.address().port}`, PORT: port, HOME: file("home"), XDG_STATE_HOME: file("state"), XDG_RUNTIME_DIR: file("run"), PATH: `${file("bin")}:${process.env.PATH}` };
-  child = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "inherit"] });
-  child.stdout.on("data", (d) => (output += d));
+  const child = spawn(process.execPath, ["server.js"], { cwd: ROOT, env: { ...env, PORT: port }, stdio: ["ignore", "pipe", "inherit"] });
   await once(child.stdout, "data"); // it listens
-});
+  return [child, port];
+}
 
 after(async () => {
   if (child && child.exitCode === null) {
@@ -170,6 +176,28 @@ test("a pane leaves tmux's scroll mode before a message or a key", { skip }, asy
   await api("pane/p7/keys", { key: "Esc" });
   const calls = fs.readFileSync(file("tmux.log"), "utf8").match(/copy-mode -q -t %7|paste-buffer|send-keys/g);
   assert.deepEqual(calls, ["copy-mode -q -t %7", "paste-buffer", "send-keys", "copy-mode -q -t %7", "send-keys"]);
+});
+
+test("a POST that comes twice runs once: Chrome repeats one when the connection breaks before the answer", { skip }, async () => {
+  const calls = (name) => fs.readFileSync(file("tmux.log"), "utf8").split("\n").filter((l) => l.startsWith(name)).length;
+  fs.writeFileSync(file("tmux.log"), "");
+  const tap = (id) => api("pane/p7/keys", { key: "1" }, id);
+  assert.deepEqual(await Promise.all([tap("k1"), tap("k1")]), [{ result: "ok" }, { result: "ok" }]); // while the first one runs
+  assert.deepEqual(await tap("k1"), { result: "ok" }); // and after it
+  assert.equal(calls("send-keys"), 1);
+  for (const id of ["k2", undefined, undefined]) await tap(id); // a second tap, and two from something that gives no ids
+  assert.equal(calls("send-keys"), 4);
+  const start = () => api("nvim/11/new", { agent: "claude_code" }, "n1");
+  assert.deepEqual(await start(), await start());
+  assert.equal(output.match(/session: new /g).length, 1);
+  // refused or broken off halfway, it did nothing: the next one with its id runs
+  assert.deepEqual(await api("pane/p7/send", { text: "hi" }, "m1"), { result: "waiting" });
+  const half = net.connect(port, "127.0.0.1");
+  half.write(`POST /api/pane/p7/send HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nX-Id: m1\r\nContent-Length: 99\r\n\r\n{"text":`);
+  await new Promise((r) => setTimeout(r, 100));
+  half.destroy();
+  assert.deepEqual(await api("pane/p7/send", { text: "hi", anyway: true }, "m1"), { result: "ok" });
+  assert.equal(calls("paste-buffer"), 1);
 });
 
 test("a failed workmux call keeps the last statuses", { skip }, async () => {
@@ -282,11 +310,14 @@ test("a command's popup is a card on the phone, and only a picker is finished in
   }
 });
 
+// What CHAT's prompt holds in that Neovim
+const draftIn = (nvim) => execFileSync("nvim", ["--server", file(`run/nvim.${nvim.pid}.0`), "--remote-expr", "luaeval('CHAT.ui.input:get_prompt()')"], { encoding: "utf8", timeout: 5000 }).trim();
+
 // A message sent to CHAT, then a "\\" command that adds text to the prompt, with a draft waiting there
 async function sendsAndKeepsDraft(init, sent) {
   const nvim = await realNvim(init);
   try {
-    const draft = () => execFileSync("nvim", ["--server", file(`run/nvim.${nvim.pid}.0`), "--remote-expr", "luaeval('CHAT.ui.input:get_prompt()')"], { encoding: "utf8", timeout: 5000 }).trim();
+    const draft = () => draftIn(nvim);
     const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
     assert.equal(draft(), "a draft");
     assert.deepEqual(await api(`chat/${id}/send`, { text: "two\nlines" }), { result: sent });
@@ -295,14 +326,25 @@ async function sendsAndKeepsDraft(init, sent) {
     assert.deepEqual(rest, { result: "ok", waiting: false });
     assert.match(text, /\d\d:\d\d/);
     assert.equal(draft(), "a draft");
-    return await api(`chat/${id}`);
+    const chat = await api(`chat/${id}`);
+    if (sent === "queued") {
+      // Stop puts it back in Neovim's prompt, and the phone gets it too: its next message replaces that, unless Stop's answer got lost
+      assert.deepEqual(await api(`chat/${id}/stop`, {}), { result: "ok", queued: "two\nlines" });
+      assert.equal(draft(), "two\nlines\n\na draft");
+      assert.deepEqual(await api(`chat/${id}/send`, { text: "other" }), { result: sent });
+      assert.equal(draft(), "two\nlines\n\na draft");
+      assert.deepEqual(await api(`chat/${id}/stop`, {}), { result: "ok", queued: "other" });
+      assert.deepEqual(await api(`chat/${id}/send`, { text: "another", back: "other" }), { result: sent });
+      assert.equal(draft(), "two\nlines\n\na draft");
+    }
+    return chat;
   } finally {
     nvim.kill("SIGKILL");
   }
 }
 
-test("a message and a command's text go out, and the draft in Neovim's prompt stays", { skip }, async () => {
-  const chat = await sendsAndKeepsDraft(`${CHATS("")}
+// A chat that takes messages, with a draft in its prompt
+const TALKS = `${CHATS("")}
   CHAT = chat({ title = "t", adapter = { name = "x", formatted_name = "X" } }).chat
   chats[1] = { chat = CHAT }
   local prompt = "a draft"
@@ -314,12 +356,42 @@ test("a message and a command's text go out, and the draft in Neovim's prompt st
   CHAT.ui.input.add_prompt = function(_, text) prompt = prompt == "" and text or prompt .. "\\n" .. text end
   vim.api.nvim_buf_set_lines(CHAT.bufnr, 0, -1, false, { "## Me", "", "hi", "", "## X", "", "hello" })
   function CHAT:submit()
+    if prompt == "too long" then return end -- CodeCompanion puts back what it doesn't send
     vim.api.nvim_buf_set_lines(self.bufnr, -1, -1, false, vim.split("## Me\\n\\n" .. prompt, "\\n"))
     prompt = ""
   end
+  function CHAT:stop()
+    prompt = self._btw .. "\\n\\n" .. prompt
+    self._btw, self._turn_in_progress = nil, false
+  end
   package.loaded["codecompanion.providers.completion"] = { slash_commands = function() return { { label = "\\\\now" } } end }
-  package.loaded["codecompanion.interactions.chat.slash_commands"] = { run = function(_, c) c.ui.input:add_prompt("12:30") end }`, "ok");
+  package.loaded["codecompanion.interactions.chat.slash_commands"] = { run = function(_, c) c.ui.input:add_prompt("12:30") end }`;
+
+test("a message and a command's text go out, and the draft in Neovim's prompt stays", { skip }, async () => {
+  const chat = await sendsAndKeepsDraft(TALKS, "ok");
   assert.deepEqual(chat.messages, [{ role: "user", text: "hi" }, { role: "llm", text: "hello" }, { role: "user", text: "two\nlines" }]);
+});
+
+test("a message sent again goes in once, also when the server was restarted, and the agent tells which came last", { skip }, async () => {
+  const nvim = await realNvim(TALKS);
+  const [restarted, at] = await startServer();
+  try {
+    const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
+    for (const [message, where] of [["m1", port], ["m1", at], ["m2", at]]) assert.deepEqual(await api(`chat/${id}/send`, { text: "go on" }, message, where), { result: "ok" });
+    assert.deepEqual(await api(`chat/${id}/send`, { text: "too long" }, "m0"), { result: "refused" });
+    assert.equal(draftIn(nvim), "a draft"); // the phone keeps the refused one
+    const chat = await api(`chat/${id}`);
+    assert.deepEqual(chat.messages.slice(2).map((m) => m.text), ["go on", "go on"]); // m2: the same words, meant twice
+    assert.equal(chat.sent, "m2");
+    assert.equal((await api("agents")).find((a) => a.id === id).sent, "m2");
+    fs.writeFileSync(file("tmux.log"), "");
+    for (const where of [port, at]) assert.deepEqual(await api("pane/p7/send", { text: "go on", anyway: true }, "m3", where), { result: "ok" });
+    assert.equal(fs.readFileSync(file("tmux.log"), "utf8").match(/paste-buffer/g).length, 1);
+    assert.equal((await api("pane/p7")).sent, "m3");
+  } finally {
+    nvim.kill("SIGKILL");
+    restarted.kill();
+  }
 });
 
 // The same through the installed CodeCompanion's own prompt, queue and commands, with an agent at work
@@ -335,7 +407,7 @@ test("the installed CodeCompanion still has what sending and reading a chat use"
   local bufnr = vim.api.nvim_create_buf(false, true)
   local input = require("codecompanion.interactions.chat.ui.input").new({ chat_bufnr = bufnr, on_closed = function() end })
   local ui = setmetatable({ adapter = adapter, roles = { user = "Me", llm = "X" }, input = input }, { __index = require("codecompanion.interactions.chat.ui") })
-  CHAT = setmetatable({ bufnr = bufnr, adapter = adapter, ui = ui, _turn_in_progress = true }, { __index = Chat })
+  CHAT = setmetatable({ bufnr = bufnr, adapter = adapter, ui = ui, _turn_in_progress = true, callbacks = {}, done = function() end }, { __index = Chat })
   CHAT.prompt = require("codecompanion.interactions.chat.prompt.split").new({ chat = CHAT })
   Chat.buf_get_chat = function() return { { chat = CHAT } } end
   input:add_prompt("a draft")
@@ -367,7 +439,9 @@ async function openPage(hash, flags = []) {
       return m.result.result.value;
     }
   };
-  return { chrome, js };
+  // waits in the page until what is true, 10 s at most
+  const until = (what) => js(`(async () => { for (let i = 0; i < 200 && !(${what}); i++) await new Promise((r) => setTimeout(r, 50)); return !!(${what}); })()`);
+  return { chrome, js, until };
 }
 
 test("a chat keeps what is selected and scrolled while the agent writes on, and an empty one says so", { skip: skip || (!fs.existsSync(CHROME) && "no Chrome") }, async () => {
@@ -391,8 +465,7 @@ test("a chat keeps what is selected and scrolled while the agent writes on, and 
     const chats = (await api("agents")).filter((a) => a.pid === String(nvim.pid));
     const chat = (title) => `chat/${chats.find((c) => c.title === title).id}`;
     page = await openPage(chat("writing"));
-    // waits in the page until what is true, 10 s at most
-    const until = (what) => page.js(`(async () => { for (let i = 0; i < 100 && !(${what}); i++) await new Promise((r) => setTimeout(r, 100)); return !!(${what}); })()`);
+    const { until } = page;
     assert.ok(await until(`document.querySelector(".msg.llm p")`));
     await page.js(`code = document.querySelector(".msg pre"); code.scrollLeft = 200; getSelection().selectAllChildren(document.querySelector(".msg.user")); blocks = document.querySelectorAll(".msg.llm p").length`);
     assert.ok(await until(`document.querySelectorAll(".msg.llm p").length > blocks + 5`)); // two polls or more
@@ -405,20 +478,123 @@ test("a chat keeps what is selected and scrolled while the agent writes on, and 
     assert.ok(await page.js(`newest.isConnected && String(getSelection()) === newest.textContent`));
     await page.js(`location.hash = "${chat("empty")}"`);
     assert.ok(await until(`document.getElementById("msgs").textContent === "No messages yet."`));
+    // nothing new in it: it isn't sent again
+    assert.ok(await until(`performance.getEntriesByType("resource").some((r) => r.name.endsWith("/api/${chat("empty")}") && r.responseStatus === 304)`));
   } finally {
     nvim.kill("SIGKILL");
     if (page?.chrome.kill()) await once(page.chrome, "exit"); // or it still writes its profile in dir
   }
 });
 
-test("answers are compressed for a phone that takes gzip", { skip }, async () => {
-  const get = (headers) =>
-    new Promise((r) => http.get({ port, path: "/api/push/key", headers }, async (res) => r([res.headers["content-encoding"], Buffer.concat(await res.toArray())])));
-  const [, plain] = await get({});
-  const [encoding, body] = await get({ "Accept-Encoding": "gzip, deflate, br" });
-  assert.equal(encoding, "gzip");
-  assert.deepEqual(gunzipSync(body), plain);
-  assert.ok(JSON.parse(plain).key);
+test("a message whose answer is lost isn't sent twice, and one that didn't arrive says so until it does", { skip: skip || (!fs.existsSync(CHROME) && "no Chrome") }, async () => {
+  const nvim = await realNvim(TALKS);
+  let page;
+  try {
+    const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
+    const got = async () => (await api(`chat/${id}`)).messages.slice(2).map((m) => m.text);
+    page = await openPage(`chat/${id}`);
+    const { js, until } = page;
+    const ready = () => until(`document.getElementById("agent")?.textContent === "X · ${path.basename(dir)}"`);
+    const send = (text) => js(`box = document.getElementById("prompt"); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input")); document.getElementById("send").click()`);
+    const told = `!document.getElementById("unsent").hidden && document.getElementById("unsent").textContent.startsWith("Not sent")`;
+    assert.ok(await ready());
+    await js(`real = fetch; lost = "answer"; ids = []; fetch = async (url, opts) => {
+      if (opts?.method !== "POST") return real(url, opts);
+      ids.push(opts.headers["X-Id"]);
+      if (lost === "server") return new Response("", { status: 502 }); // stopped: Tailscale's answer
+      if (lost === "answer") await real(url, opts);
+      if (lost === "half") return new Response('{"resu', { headers: (await real(url, opts)).headers });
+      if (lost === "late") return real(url, opts).then((res) => new Promise((yes, no) => (answer = { comes: () => yes(res), breaks: () => no(new TypeError("Failed to fetch")) })));
+      throw new TypeError("Failed to fetch");
+    }; 0`);
+    await send("it arrives");
+    assert.ok(await until(`!box.value && document.getElementById("unsent").hidden && !document.querySelector(".send.busy")`)); // seen in the chat
+    assert.deepEqual(await got(), ["it arrives"]);
+    await js(`lost = "half"`);
+    await send("half an answer");
+    assert.ok(await until(`!box.value`));
+    // left before the answer came: the next visit has nothing to ask
+    const leave = async (text) => {
+      await js(`answer = null; lost = "late"`);
+      await send(text);
+      assert.ok(await until(`answer`));
+      await js(`location.hash = "agents"`);
+      assert.ok(await until(`document.querySelector('[href="#chat/${id}"]')`));
+    };
+    const visit = () => js(`new Promise((r) => { addEventListener("hashchange", () => r([document.getElementById("prompt").value, document.getElementById("unsent").hidden]), { once: true }); location.hash = "chat/${id}"; })`);
+    await leave("left at once");
+    await js(`answer.comes()`);
+    assert.deepEqual(await visit(), ["", true]);
+    // that visit saw it in the chat first: no answer to it changes anything after
+    await leave("broke off");
+    await visit();
+    assert.ok(await until(`!document.getElementById("prompt").value`));
+    await js(`answer.breaks(); new Promise((r) => setTimeout(r, 100))`);
+    assert.equal(await js(`document.getElementById("toasts").textContent.includes("Not sent")`), false);
+    await leave("very late");
+    await visit();
+    assert.ok(await until(`!document.getElementById("prompt").value`));
+    await js(`lost = "server"`);
+    await send("it doesn't");
+    assert.ok(await until(`document.getElementById("toasts").textContent.includes("Agent Console isn't running on the PC")`));
+    assert.ok(await until(told));
+    await js(`answer.comes()`);
+    await js(`lost = "request"; document.getElementById("send").click()`);
+    assert.ok(await until(`document.querySelector(".send.busy")`));
+    assert.ok(await until(told));
+    assert.equal(await js(`box.value`), "it doesn't");
+    assert.ok(await js(`ids.at(-1) === ids.at(-2) && ids.at(-2) !== ids.at(-3)`)); // sent again it keeps its id
+    // in the list too, and after the app was closed
+    await js(`location.hash = "agents"`);
+    assert.ok(await until(`document.querySelector('[href="#chat/${id}"] .chip')?.textContent === "Not sent"`));
+    await js(`location.hash = "chat/${id}"; location.reload()`);
+    assert.ok(await ready());
+    assert.ok(await until(told));
+    await js(`document.getElementById("send").click()`);
+    assert.ok(await until(`!document.getElementById("prompt").value && document.getElementById("unsent").hidden`));
+    assert.deepEqual(await got(), ["it arrives", "half an answer", "left at once", "broke off", "very late", "it doesn't"]);
+    // Stop gives back what was queued
+    const lua = (code) => execFileSync("nvim", ["--server", file(`run/nvim.${nvim.pid}.0`), "--remote-expr", `execute("lua ${code}")`], { timeout: 5000 });
+    lua("CHAT._btw, CHAT._turn_in_progress = 'in a minute', true");
+    await js(`box = document.getElementById("prompt"); box.value = "a draft"; box.dispatchEvent(new Event("input"))`);
+    assert.ok(await until(`document.getElementById("queued").textContent.includes("in a minute")`));
+    await js(`document.getElementById("stop").click()`);
+    assert.ok(await until(`document.getElementById("prompt").value === "in a minute\\n\\na draft" && document.getElementById("queued").hidden`));
+    await js(`location.hash = "agents"`);
+    assert.ok(await until(`document.querySelector('[href="#chat/${id}"]')`));
+    await visit();
+    await js(`document.getElementById("send").click()`);
+    assert.ok(await until(`!document.getElementById("prompt").value`));
+    assert.equal(draftIn(nvim), "a draft"); // not left behind in Neovim
+    // its agent couldn't start, or died before it answered: CodeCompanion shows the message as sent all the same
+    lua("CHAT.adapter.type = 'acp'");
+    assert.ok(await until(`document.getElementById("msgs").lastElementChild.textContent.startsWith("X isn't running")`));
+    lua("CHAT.acp_connection = { session_id = 's' }"); // it runs: one you stopped before it answered
+    assert.ok(await until(`document.getElementById("msgs").lastElementChild.className.startsWith("msg user")`));
+    await js(`location.hash = "agents"`);
+    assert.ok(await until(`document.querySelector('[href="#chat/${id}"] .chip')?.textContent === "Done"`));
+  } finally {
+    nvim.kill("SIGKILL");
+    if (page?.chrome.kill()) await once(page.chrome, "exit");
+  }
+});
+
+test("answers and files are compressed for a phone that takes gzip, and what it has isn't sent again", { skip }, async () => {
+  const get = (path, headers = {}) =>
+    new Promise((r) => http.get({ port, path, headers }, async (res) => r({ status: res.statusCode, ...res.headers, body: Buffer.concat(await res.toArray()) })));
+  for (const path of ["/api/push/key", "/app.js"]) {
+    const plain = await get(path);
+    const packed = await get(path, { "Accept-Encoding": "gzip, deflate, br" });
+    assert.equal(packed["content-encoding"], "gzip");
+    assert.deepEqual(gunzipSync(packed.body), plain.body);
+    const same = await get(path, { "If-None-Match": plain.etag });
+    assert.deepEqual([same.status, same.body.length, same["x-build"]], [304, 0, plain["x-build"]]);
+    const old = await get(path, { "If-None-Match": 'W/"old"' });
+    assert.deepEqual([old.status, old.body], [200, plain.body]);
+  }
+  const app = await get("/app.js");
+  assert.deepEqual(app.body, fs.readFileSync(new URL("../public/app.js", import.meta.url)));
+  assert.equal(app["cache-control"], "no-cache"); // the phone asks at every start: it never runs old code
 });
 
 test("@ finds files by path, whatever their case, and lists the folder's top level first", { skip }, async () => {
@@ -491,13 +667,15 @@ test("the mic writes what is said at the cursor, keeps what is typed, and is off
   c.ui.format_header = function(_, role) return "## " .. role end
   c.ui.input.clear_prompt = function() end
   c.ui.input.add_prompt = function() end
-  c.submit = function() end`);
+  c.submit = function() end
+  vim.ui.input = function() end
+  function ASK() vim.ui.input({ prompt = "Name" }, function(text) ANSWER = text or "cancelled" end) end`);
+  const lua = (expr) => execFileSync("nvim", ["--server", file(`run/nvim.${nvim.pid}.0`), "--remote-expr", `luaeval('${expr}')`], { encoding: "utf8", timeout: 5000 }).trim();
   let page;
   try {
     const { id } = (await api("agents")).find((a) => a.pid === String(nvim.pid));
     page = await openPage(`chat/${id}`, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]);
-    const { js } = page;
-    const until = (what) => js(`(async () => { for (let i = 0; i < 100 && !(${what}); i++) await new Promise((r) => setTimeout(r, 50)); return !!(${what}); })()`);
+    const { js, until } = page;
     const has = async (value) => assert.ok(await until(`box.value === ${JSON.stringify(value)}`), `${await js("box.value")} / ${value}`);
     const hear = (...said) => said.forEach((s) => google.sockets.at(-1).send(Buffer.from(JSON.stringify({ serverContent: s }))));
     const interim = (text) => ({ interimInputTranscription: { text } });
@@ -513,8 +691,8 @@ test("the mic writes what is said at the cursor, keeps what is typed, and is off
       assert.equal(google.sockets.length, before + 1);
       assert.deepEqual(await js(`[button.getAttribute("aria-pressed"), track.readyState]`), ["true", "live"]);
     };
-    assert.ok(await until(`document.getElementById("mic") && document.getElementById("agent").textContent`));
-    await js(`globalThis.find = () => { box = document.getElementById("prompt"); button = document.getElementById("mic"); state = document.getElementById("mic-state"); }; find();
+    assert.ok(await until(`document.querySelector(".mic") && document.getElementById("agent").textContent`));
+    await js(`globalThis.find = () => { box = document.getElementById("prompt"); button = document.querySelector(".composer .mic"); state = document.querySelector(".composer .mic-state"); }; find();
       ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       navigator.mediaDevices.getUserMedia = async (c) => { const s = await ask(c); track = s.getTracks()[0]; return s; }; 0`);
 
@@ -608,11 +786,44 @@ test("the mic writes what is said at the cursor, keeps what is typed, and is off
     await js(`location.hash = "agents"`);
     assert.ok(await until(`track.readyState === "ended"`));
     await js(`location.hash = "chat/${id}"`);
-    assert.ok(await until(`document.getElementById("mic")`));
+    assert.ok(await until(`document.querySelector(".composer .mic")`));
     await js(`find()`);
     await has("kept so far then left");
 
+    // a question's answer box: the same button, off once it is answered; the text stays when the chat is left
+    const question = async () => {
+      assert.ok(await until(`document.querySelector("#ask:not([hidden]) textarea")`));
+      await js(`box = document.querySelector("#ask textarea"); button = document.querySelector("#ask .mic"); state = document.querySelector("#ask .mic-state"); 0`);
+    };
+    lua("ASK()");
+    await question();
+    await on();
+    hear(interim("call it"));
+    await has("call it");
+    await js(`location.hash = "agents"`);
+    assert.ok(await until(`track.readyState === "ended"`));
+    await js(`location.hash = "chat/${id}"`);
+    await question();
+    await has("call it");
+    await on();
+    hear(interim("tokens"));
+    await has("call it tokens");
+    await type("Please ", 0);
+    hear(final("tokens now")); // held back while you type
+    await new Promise((r) => setTimeout(r, 200));
+    await js(`document.querySelector("#ask [data-send]").click()`);
+    await off("answer");
+    assert.ok(await until(`document.getElementById("ask").hidden`));
+    assert.equal(lua("ANSWER"), "Please call it tokens now");
+    lua("ASK()");
+    await question();
+    await has("");
+    await on();
+    lua("__agent_console.pending.settle()"); // answered in Neovim
+    await off("answered in Neovim");
+
     // it can't start
+    await js(`find()`);
     fs.rmSync(keyFile);
     await js(`button.click()`);
     assert.ok(await toast("No Gemini key"));

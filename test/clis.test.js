@@ -17,11 +17,11 @@ const table = psTable(`
 501   500 agy
 `);
 const panes = [
-  "%1\t100\t/p\t\t\t✳ Claude Code",
-  "%2\t200\t/p\told\t\t✳ Claude Code", // opened by the phone with "old", since switched to "new"
-  `%3\t300\t/p\t\t\tOC | ${LONG.slice(0, 37)}…`,
-  "%4\t400\t/p\t\t\tnvim",
-  "%2\t200\t/p\told\t\t✳ Claude Code", // a grouped session lists it again
+  "%1\t100\t/p\t\t\t\t✳ Claude Code",
+  "%2\t200\t/p\told\t\t\t✳ Claude Code", // opened by the phone with "old", since switched to "new"
+  `%3\t300\t/p\t\t\t\tOC | ${LONG.slice(0, 37)}…`,
+  "%4\t400\t/p\t\t\t\tnvim",
+  "%2\t200\t/p\told\t\t\t✳ Claude Code", // a grouped session lists it again
 ].join("\n");
 const session = (agent, sessionId, title = "") => ({ agent, sessionId, title });
 const claudeFile = (id) => ({ claude: JSON.stringify({ sessionId: id }), files: [] });

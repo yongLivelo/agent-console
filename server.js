@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { pipeline } from "node:stream";
+import { hash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
@@ -86,7 +86,7 @@ if package.loaded["codecompanion"] then
       title = c.title or "", cwd = conn and conn._cwd or vim.fn.getcwd(), working = working(c),
       -- lost when the chat closes: the phone asks first
       unsent = typed or c._btw ~= nil or (restored.draft or "") ~= "",
-      sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or typed or c._loading or (conn and conn._loaded_session)),
+      sent = c._phone_sent and c._phone_sent.last, sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or typed or c._loading or (conn and conn._loaded_session)),
     })
   end
 end
@@ -114,31 +114,49 @@ for i = math.max(1, #msgs - max + 1), #msgs do
   table.insert(out, { role = msgs[i].role, text = vim.trim(table.concat(msgs[i].lines, "\\n")) })
 end
 local loading = (c._loading or c._drawing or c._loaded) and true or false -- a session still loading or being drawn
-local cwd = c.acp_connection and c.acp_connection._cwd or vim.fn.getcwd()
+local conn = c.acp_connection
+local cwd = conn and conn._cwd or vim.fn.getcwd()
+-- the agent couldn't start, or died: CodeCompanion shows a message as sent all the same, and only a toast on the PC says so
+local down = c.adapter.type == "acp" and not (working(c) or loading or conn and conn.session_id)
 -- queued: the prompts waiting for the turn to end, sent from here or typed in Neovim; one by one as
 -- codecompanion-agents.nvim lists them (an older one: CodeCompanion's single joined text)
-return { agent = c.adapter.formatted_name, adapter = c.adapter.name, title = c.title or "", cwd = cwd, working = working(c), loading = loading, queued = c._btw and (c._queued or { c._btw }), pane = vim.env.TMUX_PANE or "", messages = out, popup = popup() }`;
+return { agent = c.adapter.formatted_name, adapter = c.adapter.name, title = c.title or "", cwd = cwd, working = working(c), loading = loading, down = down, queued = c._btw and (c._queued or { c._btw }), sent = c._phone_sent and c._phone_sent.last, pane = vim.env.TMUX_PANE or "", messages = out, popup = popup() }`;
 
 // Type into the chat's prompt split and submit, as <C-s> would: it shows up in Neovim too. While the
 // agent works, CodeCompanion queues it instead (chat._btw, sent when the turn ends), as in Neovim.
+// id: the phone's for this message. It sends one again when no answer reached it: that goes in once.
+// back: what the phone got back from Stop, which put it in the prompt too.
 const SEND = `${FIND}
-local bufnr, text = ...
+local bufnr, text, id, back = ...
 local c = find(bufnr)
 if not c then return "gone" end
+local sent = c._phone_sent or {}
+c._phone_sent = sent
+if id and sent[id] then return sent[id] end
 if c._loading or c._drawing or c._loaded then return "loading" end -- the plugin keeps the prompt until the history is in
 local turn = (c._turn_in_progress or c.current_request) and true or false
 if working(c) and not turn then return "busy" end -- tools running outside a turn: nothing queues
 local draft = c.ui.input:get_prompt() -- unsent text typed in Neovim: put back after sending
+if back and vim.startswith(draft, back) then draft = vim.trim(draft:sub(#back + 1)) end
 c.ui.input:clear_prompt()
 c.ui.input:add_prompt(text)
 c:submit() -- moves the prompt split's text into the chat right away, or into the queue
+local refused = c.ui.input:get_prompt() ~= "" -- it put the text back: too long, or a callback stopped it
+c.ui.input:clear_prompt()
 if draft ~= "" then c.ui.input:add_prompt(draft) end
-return turn and "queued" or "ok"`;
+if refused then return "refused" end
+local result = turn and "queued" or "ok"
+if id then sent[id], sent.last = result, id end
+return result`;
 
+// CodeCompanion puts what was queued back into its prompt, above a draft. The phone gets it for its message box too. It leaves the
+// prompt only with the next message from there (see SEND): moved at once, it would be lost with the answer when the connection breaks.
 const STOP = `${FIND}
 local c = find(...)
-if c then c:stop() end
-return c and "ok" or "gone"`;
+if not c then return { result = "gone" } end
+local queued = c._btw
+c:stop()
+return { result = "ok", queued = queued }`;
 
 // The chat's commands, as its completion menus list them: "/" the agent's (sent as text; the agent
 // runs them) and "\\" CodeCompanion's (they run in Neovim). Listed from the chat's buffer, where
@@ -380,7 +398,7 @@ const statusOf = (s) => (s === "working" || s === "waiting" ? s : "done");
 function toCli(a) {
   const [adapter, agent] = KINDS[a.agent_kind] || [a.agent_kind, a.agent_kind];
   const title = cliTitle(a.pane_title, a.saved_title, [agent, adapter, CLIS[adapter]?.[0]], os.hostname());
-  return { kind: "cli", id: "p" + a.pane_id.slice(1), pane: a.pane_id, adapter, agent, title, cwd: a.workdir, status: statusOf(a.status) };
+  return { kind: "cli", id: "p" + a.pane_id.slice(1), pane: a.pane_id, adapter, agent, title, cwd: a.workdir, sent: a.sent, status: statusOf(a.status) };
 }
 
 // The CLI agents: tmux panes with claude, opencode, codex or agy in their process tree, the status
@@ -391,13 +409,13 @@ async function cliAgents(wm) {
   const byPane = new Map(wm.map((a) => [a.pane_id, a]));
   const found = await Promise.all([tmuxPanes(), processes()]).catch(() => ["", psTable("")]);
   return paneClis(...found).map((p) =>
-    toCli({ status: "done", workdir: p.workdir, ...byPane.get(p.pane_id), pane_id: p.pane_id, saved_title: p.saved_title, pane_title: p.pane_title, agent_kind: p.kind }),
+    toCli({ status: "done", workdir: p.workdir, ...byPane.get(p.pane_id), pane_id: p.pane_id, sent: p.sent, saved_title: p.saved_title, pane_title: p.pane_title, agent_kind: p.kind }),
   );
 }
 
 // Both throw when they can't tell: before a delete, "no answer" must not read as "no CLIs". No tmux
 // server running is an answer.
-const tmuxPanes = () => tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{pane_title}").catch((e) => {
+const tmuxPanes = () => tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@agent_session}\t#{@agent_title}\t#{@agent_sent}\t#{pane_title}").catch((e) => {
   if (/^no server running|^error connecting to .*No such file/.test(e.stderr)) return "";
   throw e;
 });
@@ -491,9 +509,9 @@ async function showPane(pane) {
 const leaveScroll = (pane) => tmux("copy-mode", "-q", "-t", pane);
 
 // Paste a prompt into a CLI and submit it. Bracketed paste (-p) keeps a multi-line prompt from
-// being sent line by line.
+// being sent line by line. The pane keeps the message's id (see SEND).
 let pastes = 0;
-async function pasteInto(pane, text) {
+async function pasteInto(pane, text, id) {
   await leaveScroll(pane);
   const buffer = `agent-console-${++pastes}`; // its own buffer: two sends at once can't swap texts
   await new Promise((resolve, reject) => {
@@ -503,7 +521,7 @@ async function pasteInto(pane, text) {
   });
   await tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane);
   await sleep(150); // let the CLI take the paste before Enter
-  await tmux("send-keys", "-t", pane, "Enter");
+  await tmux("send-keys", "-t", pane, "Enter", ...(id ? [";", "set-option", "-p", "-t", pane, "@agent_sent", id] : []));
 }
 
 // The keys the phone may send to a CLI: answers to its menus, and Esc to interrupt.
@@ -623,10 +641,19 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 // a new id per server start: an open app reloads when it changes (see api() in public/app.js)
 const BUILD = String(Date.now());
 function send(res, status, body) {
-  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Build": BUILD };
-  let data = JSON.stringify(body);
-  // an open chat is sent whole every 1.5 s. No req on handle()'s logging wrapper, which reads the text
-  if (/\bgzip\b/.test(res.req?.headers["accept-encoding"])) (data = gzipSync(data)), (headers["Content-Encoding"] = "gzip");
+  res.answer?.([status, body]); // for isCopy()
+  end(res, status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Build": BUILD }, JSON.stringify(body));
+}
+
+// Mobile data: what the phone already has isn't sent again (an open chat is asked for every 1.5 s, the app's files at every start: it
+// says which it has by its ETag), the rest goes gzipped. No req on handle()'s logging wrapper, which reads the text
+function end(res, status, headers, data) {
+  const { method, headers: asked } = res.req ?? { headers: {} };
+  if (method === "GET" && status === 200) {
+    headers.ETag = `W/"${hash("sha1", data, "base64")}"`;
+    if (asked["if-none-match"] === headers.ETag) return res.writeHead(304, headers).end();
+  }
+  if (/\bgzip\b/.test(asked["accept-encoding"])) (data = gzipSync(data)), (headers["Content-Encoding"] = "gzip");
   res.writeHead(status, headers);
   res.end(data);
 }
@@ -649,20 +676,31 @@ function readJson(req) {
   });
 }
 
+// A POST runs once: when the connection breaks before the answer, Chrome sends it again by itself (a key was pressed twice), and
+// so does the app with a message, under the id it had. The copy gets the answer of the first; true when this is one.
+const posts = new Map(); // id -> { req, answer }, the last 200
+function isCopy(req, res) {
+  const first = posts.get(req.id);
+  if (first?.req.complete) return first.answer.then(([status, body]) => send(res, status, body)), true; // else it broke off halfway
+  const answer = new Promise((resolve) => (res.answer = resolve));
+  posts.set(req.id, { req, answer });
+  // refused or failed: asked again, it may go through
+  answer.then(([status, body]) => (status !== 200 || !["ok", "queued", undefined].includes(body?.result)) && posts.delete(req.id));
+  if (posts.size > 200) posts.delete(posts.keys().next().value);
+  return false;
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, "http://x");
   const p = url.pathname;
   if (req.method === "GET" && STATIC[p]) {
     const file = path.resolve(ROOT, STATIC[p]);
-    const stream = fs.createReadStream(file);
-    stream.on("error", () => res.headersSent || send(res, 404, { error: "not found" }));
-    stream.on("open", () => {
-      const cache = p.startsWith("/fonts/") ? "max-age=604800" : "no-cache";
-      // DENY: another site could show the app in a frame and have you click or type into the terminal
-      res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Cache-Control": cache, "X-Frame-Options": "DENY" });
-      pipeline(stream, res, () => {}); // not pipe(): a phone that drops the download would leave the file open
-    });
-    return;
+    const data = await fs.promises.readFile(file).catch(() => null);
+    if (!data) return send(res, 404, { error: "not found" });
+    // no-cache: the phone asks at every start whether its copy is still the same, so it never runs old code; a font only once a week
+    const cache = p.startsWith("/fonts/") ? "max-age=604800" : "no-cache";
+    // DENY: another site could show the app in a frame and have you click or type into the terminal
+    return end(res, 200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Cache-Control": cache, "X-Frame-Options": "DENY" }, data);
   }
   if (req.method === "GET" && p === "/api/agents") return send(res, 200, await agents());
   if (req.method === "GET" && p === "/api/tmux") return send(res, 200, await sessions());
@@ -712,6 +750,7 @@ async function handle(req, res) {
     // every action and its result in the journal (journalctl --user -u agent-console | grep session:)
     const reply = res;
     res = {
+      answer: reply.answer,
       writeHead: (...a) => reply.writeHead(...a),
       end(data) {
         console.log(`session: ${s[2]} ${agent ?? ""} ${sessionId ?? bufnr ?? ""} "${title}" ${where}${close === true ? " close" : ""} -> ${String(data).slice(0, 120)}`);
@@ -772,11 +811,11 @@ async function handle(req, res) {
     }
     if (req.method !== "POST") return send(res, 405, { error: "method" });
     if (m[2] === "send") {
-      const { text } = await readJson(req);
+      const { text, back } = await readJson(req);
       if (typeof text !== "string" || !text.trim()) return send(res, 400, { error: "empty prompt" });
-      return send(res, 200, { result: await nvimLua(id.pid, SEND, [id.bufnr, text]) });
+      return send(res, 200, { result: await nvimLua(id.pid, SEND, [id.bufnr, text, req.id ?? false, typeof back === "string" && back]) });
     }
-    if (m[2] === "stop") return send(res, 200, { result: await nvimLua(id.pid, STOP, [id.bufnr]) });
+    if (m[2] === "stop") return send(res, 200, await nvimLua(id.pid, STOP, [id.bufnr]));
     if (m[2] === "slash") {
       const { name } = await readJson(req);
       if (typeof name !== "string" || !name) return send(res, 400, { error: "no command" });
@@ -807,10 +846,11 @@ async function handle(req, res) {
     if (m[2] === "send") {
       const { text, anyway } = await readJson(req);
       if (typeof text !== "string" || !text.trim()) return send(res, 400, { error: "empty prompt" });
+      if (req.id && a.sent === req.id) return send(res, 200, { result: "ok" }); // before this server started
       // Enter would pick the selected choice of an open menu (a permission's "Yes"); not refused for
       // good, as the status can be out of date
       if (a.status === "waiting" && anyway !== true) return send(res, 200, { result: "waiting" });
-      await pasteInto(a.pane, text);
+      await pasteInto(a.pane, text, req.id);
       return send(res, 200, { result: "ok" });
     }
     if (m[2] === "keys") {
@@ -856,6 +896,8 @@ async function handle(req, res) {
 const server = http.createServer((req, res) => {
   if (!allowed(req.headers, PORT)) return send(res, 403, { error: "forbidden" });
   if (!fromOwner(req)) return send(res, 403, { error: `Only for the account it runs as and your other Tailscale devices. On this PC, open http://localhost:${PORT}` });
+  if (req.method === "POST" && /^[\w-]{1,64}$/.test(req.headers["x-id"] ?? "")) req.id = req.headers["x-id"];
+  if (req.id && isCopy(req, res)) return;
   handle(req, res).catch((e) => send(res, 500, { error: e.message }));
 });
 

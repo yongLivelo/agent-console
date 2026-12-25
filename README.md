@@ -70,7 +70,11 @@ One tab for the agents running now and the sessions you can open (below them, se
   code blocks, tables (a wide one scrolls sideways), inline code, bold, headings, lists, quotes and http(s) links.
 - **One chat on two screens**: a prompt sent here is typed into the chat's prompt split in Neovim
   and submitted there, so the desktop shows the same conversation. A draft typed on the PC is kept.
-- An unsent draft on the phone is kept per chat and per CLI agent (in the phone's browser storage).
+- An unsent draft on the phone is kept per chat, per CLI agent and per question (in the phone's browser storage).
+- **A message goes in once**, to a chat or a CLI agent, also when the connection drops after Send. One
+  that didn't arrive stays in the message box, with **Not sent** above it and in the Agents list
+  (after closing the app too), and Send tries again. When a chat's agent couldn't start, or died
+  before it answered, a line under the message says so.
 - **Commands, with menus as in Neovim**. Type the trigger at the start of a word, or tap its button
   above the message box:
   - `/`: the agent's commands and skills (what Neovim's `/` lists). Picking one inserts `/name `;
@@ -95,7 +99,8 @@ One tab for the agents running now and the sessions you can open (below them, se
   answer it).
 - **Queue a message while the agent works**: it is sent when the turn ends, as a prompt sent in
   Neovim during a turn is (CodeCompanion's queue). Every queued message, sent from here or typed
-  in Neovim, shows over the message box until then, and in Neovim's prompt bar.
+  in Neovim, shows over the message box until then, and in Neovim's prompt bar. Stop doesn't send
+  them: they come back into the message box (and Neovim's prompt, until the next message from here).
 - A status bar: **working** (with Stop, which interrupts the agent like `Esc Esc`) or **needs you**
   (with Answer, which jumps to the card; with no card, it opens the Terminal tab on that Neovim).
 - The terminal button in the header opens that Neovim in the Terminal tab.
@@ -117,7 +122,8 @@ One tab for the agents running now and the sessions you can open (below them, se
 
 ### Speaking (the mic button)
 
-Next to the message box, in Neovim chats and CLI agents. Tap it and speak: the words appear at the
+Next to the message box, in Neovim chats and CLI agents, and next to the answer box of a question card.
+Tap it and speak: the words appear at the
 cursor while I talk; tap again to stop. Nothing is sent until I tap Send, and I can type meanwhile (words wait
 until I pause for a second). The button is red and says **Listening** while the mic is on. The mic goes off
 when I tap stop, send, leave the chat, lock the phone or lose the connection, and after 10 minutes at
@@ -389,13 +395,20 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 - **CLI agents**: tmux panes with one of the CLIs in their process tree (under a shell or a
   launcher, or the pane's own command); status from `workmux status --all --json`. Prompts go in with `tmux paste-buffer -p`
   (bracketed paste) and `send-keys`, after leaving tmux's scroll mode, which would take the keys.
+- **Sending once**: every POST has an id (`X-Id`), and the server runs an id once. When the connection
+  breaks before the answer, Chrome sends the request again by itself, and that copy gets the first
+  one's answer. A message sent again keeps its id, and its agent keeps the id of the last one it got (the
+  Neovim chat, or the tmux pane's `@agent_sent`): the app reads it with everything else, so it knows
+  what arrived when no answer did. A request without an id (`curl`) just runs.
 - **Terminals**: `tmux attach` in a pty (node-pty) over a WebSocket, drawn by xterm.js. Swipes
   become SGR mouse-wheel sequences when tmux reports the mouse. While the phone is over 1 MB behind,
   the server stops reading tmux.
 - **Updates**: every API answer carries the server's start time (`X-Build`); an open app that sees
   it change (the server was restarted with new code) reloads itself, so the phone never runs old
   code. Drafts are kept.
-- **Data**: an open chat is read again every 1.5 s; API answers are gzipped.
+- **Data**: an open chat is read again every 1.5 s. What the phone already has, a chat where nothing
+  changed or the app's files at a start, isn't sent again (it says which it has: `ETag`), and the
+  rest is gzipped. The terminals' code (xterm.js, larger than all the rest) loads after the app's own.
 - **Alerts**: every 5 s the server compares each agent's status with the last one and pushes on
   "needs you" and on "finished".
 
@@ -410,7 +423,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | `sessions.js` | the Lua for Sessions (codecompanion-agents.nvim's picker helpers) |
 | `public/index.html`, `app.js`, `style.css` | the app |
 | `public/md.js` | `esc()` and the Markdown renderer for agent answers (escapes everything first) |
-| `public/mic.js`, `public/mic-worklet.js` | The mic button: the sound to Google, and its text into the message box while you type |
+| `public/mic.js`, `public/mic-worklet.js` | The mic button: the sound to Google, and its text into the box next to it while you type |
 | `public/sw.js` | service worker: shows push notifications, opens the app on tap |
 | `public/manifest.webmanifest`, `icon*.png`, `icon.svg` | what makes it installable |
 | `agent-console.service` | the systemd user service |
@@ -434,6 +447,7 @@ phone (PWA) ──https──> tailscale serve ──> server.js (127.0.0.1:7681
 | A `\` command did nothing | It is waiting in a Neovim file picker: tap **Finish it**, or open the Terminal tab. |
 | "Needs you" but no card | The popup opened in the first 5 s after Neovim started, before the server wrapped it, or it is not a `vim.ui` popup: tap **Answer** to finish it in the Terminal tab. |
 | "Already answered in Neovim" | Someone answered it at the desk first; nothing to do. |
+| "Not sent" | The agent doesn't have that message (the connection dropped, or the PC was off): open it and tap Send again. It can't go in twice. |
 | Sessions: "No Neovim with the AI chat is open" | Sessions need a Neovim started with your config (codecompanion-agents.nvim loaded), e.g. a sesh session's editor window. |
 | Sessions: "codecompanion-agents.nvim changed" | The plugin renamed a function the app uses: run `npm test` (`test/sessions.test.js` names it) and update `sessions.js`. |
 | Sessions: an agent is missing from the list or from New | Codex is listed only once logged in (`~/.codex/auth.json`), as in Neovim. |
@@ -455,7 +469,7 @@ npm test
 
 `test/guard.test.js` checks which requests are allowed (also from which account) and that a session id can't become a CLI flag, `test/md.test.js` that nothing in an agent's
 answer becomes HTML (and the Markdown it renders), `test/alerts.test.js` when an alert is sent, `test/titles.test.js` a CLI's session name, `test/clis.test.js` which CLI runs which session, `test/server.test.js` (needs `npm install`)
-the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one running `\` commands, one sending through the installed CodeCompanion's own prompt and queue) and the chat view and the mic button in a headless Chrome, with a stand-in for Google (skipped without `/usr/bin/google-chrome-stable`), `test/popup.test.js` (runs `nvim --headless --clean`)
+the real server with stand-ins for tmux, workmux and Neovim (and real Neovims: a paused one, ones with fake chats, one for `@` files, one running `\` commands, one sending through the installed CodeCompanion's own prompt and queue) and the chat view, a message whose answer gets lost and the mic button in a headless Chrome, with a stand-in for Google (skipped without `/usr/bin/google-chrome-stable`), `test/popup.test.js` (runs `nvim --headless --clean`)
 that the phone sees Neovim's open popup and that an answer reaches it exactly once, and
 `test/sessions.test.js` the Sessions Lua against a fake plugin and that the installed
 codecompanion-agents.nvim (`~/.local/share/nvim/lazy/`) still has the helpers it uses.
@@ -463,6 +477,7 @@ The rest was checked by hand against real Neovim chats, CLIs and tmux.
 
 ## Known limits
 
+- A chat shows its last 40 messages; the earlier ones are in Neovim.
 - Alerts fire even while you're at the desk.
 - A chat that finishes again within 20 s of its last "finished" alert (a quick follow-up) sends no
   second one.

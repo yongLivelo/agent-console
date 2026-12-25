@@ -1,5 +1,6 @@
-// The mic button next to the message box: speech to text by Google (gemini-transcribe-live-1). The
-// server gets a token that works once; the sound goes from here straight to Google. Loaded before app.js.
+// The mic button next to the message box and a question's answer box: speech to text by Google
+// (gemini-transcribe-live-1). The server gets a token that works once; the sound goes from here straight
+// to Google. Loaded before app.js.
 
 // Writes what is heard into box, at the cursor. Google sends the piece being spoken again and again as
 // it changes (final: for the last time): each replaces the one before. What you type meanwhile stays,
@@ -191,7 +192,6 @@ function micButton(form, box, folder) {
         NotAllowedError: "The mic isn't allowed: allow it for this site in Chrome's settings",
         NotFoundError: "This device has no mic",
         NotReadableError: "Another app is using the mic",
-        TypeError: "Desktop unreachable", // fetch()
         AbortError: "Desktop unreachable", // addModule()
       };
       stop(why[e.name] || e.message);

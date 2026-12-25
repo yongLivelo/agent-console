@@ -10,18 +10,40 @@ const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").match
 // An open app keeps its code until reloaded: when the server restarts with a new version (its build
 // id changes), reload so the phone never runs old code against the new server. Drafts are saved.
 let build;
-async function api(p, body) {
-  // reads end after 25 s (a PC gone to sleep never answers; a hung tmux makes the server take 20 s);
+let read = {}; // the last one, { p, tag, data }: an open chat is asked for every 1.5 s, and sent only when something changed
+async function api(p, body, id) {
+  // X-Id: Chrome sends a POST again by itself when the connection breaks before the answer; the server runs the copy only once.
+  // id: a message's own, kept when it is sent again (see composer())
+  const had = body === undefined && read.p === p && read;
+  const opts = body === undefined ? { headers: had ? { "If-None-Match": had.tag } : {} } : { method: "POST", headers: { "Content-Type": "application/json", "X-Id": id || crypto.randomUUID() }, body: JSON.stringify(body) };
+  // reads and messages end after 25 s (a PC gone to sleep never answers; a hung tmux makes the server take 20 s);
   // actions have no limit: opening a project can take 50 s
-  const opts = body === undefined ? { signal: AbortSignal.timeout(25000) } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const res = await fetch("/api/" + p, opts);
+  if (body === undefined || id) opts.signal = AbortSignal.timeout(25000);
+  const lost = () => Promise.reject(new DOMException("Desktop unreachable", "NetworkError"));
+  const res = await fetch("/api/" + p, opts).catch(lost);
   const b = res.headers.get("X-Build");
   if (b && build && b !== build) location.reload();
   build ||= b;
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (res.status === 304) return had.data;
+  const data = await res.json().catch(() => res.ok && lost()); // it broke off halfway
+  if (!res.ok) throw new Error(data?.error || "Agent Console isn't running on the PC"); // without a reason, it is Tailscale's answer
+  if (body === undefined) read = { p, tag: res.headers.get("ETag"), data };
   return data;
 }
+
+// The phone's storage, which can be blocked or full
+const saved = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const save = (key, value) => {
+  try {
+    value ? localStorage.setItem(key, value) : localStorage.removeItem(key);
+  } catch {}
+};
 
 // The current view's refresh: one at a time (a slow desktop must not pile up requests ahead of your
 // taps), paused while the app is in the background.
@@ -176,13 +198,13 @@ function agentsView() {
     const list = liveCwd ? live.filter((a) => a.cwd === liveCwd) : live;
     const row = (a) => {
       const [code, color] = badge(a.adapter, a.agent);
-      const [label, scolor] = STATUS[a.status];
+      const [label, scolor, chip] = notSent(a) ? ["Not sent", "var(--red)", "unsent"] : [...STATUS[a.status], a.status];
       const name = a.title || "New session";
       const link = `<a class="row${a.kind === "nvim" ? " has-more" : ""}" href="#chat/${esc(a.id)}" style="--status:${scolor}">
         <span class="badge" style="color:${color}">${esc(code)}</span>
         <span class="body"><span class="name">${esc(name)}</span>
         <span class="meta">${esc(base(a.cwd))} · ${esc(a.agent)} · ${a.kind === "cli" ? "CLI" : "Neovim"}</span></span>
-        <span class="chip ${a.status}">${label}</span></a>`;
+        <span class="chip ${chip}">${label}</span></a>`;
       // a Neovim chat's actions (open, close, delete); a CLI's are in its session below
       return a.kind === "nvim"
         ? `<div class="row-wrap">${link}<button type="button" class="icon-btn more" data-id="${esc(a.id)}" aria-label="Actions for ${esc(name)}">${icon("more")}</button></div>`
@@ -245,14 +267,25 @@ async function alertsCard() {
 
 // ---- The message box (Neovim chats and CLI agents) ----
 
+// A message Send was tapped for is saved ({ id, text }) until its agent is known to have it: the answer can get lost, or the app be
+// closed before it comes. Sent again it keeps its id, so the agent gets it once; each agent tells the last id it got (sent).
+const asking = new Set(); // the ids whose answer may still come
+const lastSent = (agent) => JSON.parse(saved("sending:" + agent));
+const notSent = (a) => {
+  const last = lastSent(a.id);
+  return last && last.id !== a.sent && !asking.has(last.id);
+};
+
 // A textarea that grows, plus menus for what a trigger at the start of a word offers:
 // "/" the agent's commands, "@" files and folders, "\" CodeCompanion's commands (Neovim chats).
 // sources: { "/": async (q) => [{ name, description }], "@": …, "\\": … }; pick(trigger, item)
-// returns the text that replaces the trigger and what was typed after it. onSend(text) returns false
-// when it wasn't sent after all: the text stays in the box. id: the agent the unsent text is saved for.
-// folder(): the agent's, a word the mic should know.
+// returns the text that replaces the trigger and what was typed after it. onSend(text, message id) returns
+// false when you chose not to send it after all: the text stays in the box. id: the agent the unsent text is saved for.
+// folder(): the agent's, a word the mic should know. Its settle(sent) is for the agent's poll.
 function composer(form, { id, sources, pick, onSend, folder }) {
   const box = form.querySelector("textarea");
+  const btn = form.querySelector(".send");
+  const note = form.querySelector(".unsent");
   const menu = form.querySelector(".suggest");
   const grow = () => {
     box.style.height = "auto";
@@ -310,48 +343,75 @@ function composer(form, { id, sources, pick, onSend, folder }) {
       box.dispatchEvent(new Event("input"));
     };
   });
+  const show = (busy, text = "") => {
+    btn.classList.toggle("busy", busy);
+    note.hidden = !text;
+    if (note.textContent !== text) note.textContent = text; // it is read out at each change
+  };
+  const UNKNOWN = "No answer yet: this may not be sent";
+  let last = lastSent(id);
+  const keep = (message) => ((last = message), save("sending:" + id, message && JSON.stringify(message)));
+  const arrived = () => {
+    const { id, text } = last;
+    asking.delete(id);
+    keep(null);
+    show(false);
+    if (box.value.startsWith(text)) box.value = box.value.slice(text.length); // keep what was typed meanwhile
+    box.dispatchEvent(new Event("input"));
+  };
+  // sent: the id of the last message the agent got. Until it tells, Send stays busy: changed, the text would go in as another message
+  const settle = (sent) => {
+    if (!last) return;
+    if (last.id === sent) arrived();
+    else if (!asking.has(last.id)) show(false, "Not sent: tap Send to try again");
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const btn = form.querySelector(".send");
     if (!box.value.trim() || btn.disabled || btn.classList.contains("busy")) return; // busy: a double tap
     micOff(); // first: it writes the words it held back while you typed
-    const sent = box.value;
-    const text = sent.trim();
+    const text = box.value.trim();
     hide();
-    btn.classList.add("busy");
+    const message = { id: last?.text.trim() === text ? last.id : crypto.randomUUID(), text: box.value };
+    keep(message);
+    asking.add(message.id);
+    show(true);
     try {
-      if ((await onSend(text)) === false) return;
-      if (box.value.startsWith(sent)) box.value = box.value.slice(sent.length); // keep what was typed meanwhile
-      box.dispatchEvent(new Event("input"));
+      const sent = await onSend(text, message.id);
+      if (!asking.has(message.id)) return; // the poll told first, here or in a later visit to the chat
+      if (sent !== false) return arrived();
+      keep(null);
+      show(false);
     } catch (e) {
-      toast(e.message, { error: true });
+      if (!asking.has(message.id)) return;
+      show(true, UNKNOWN);
+      if (!form.isConnected) toast("Not sent yet: " + e.message, { error: true });
+      else if (e.name !== "NetworkError") toast(e.message, { error: true }); // the note says that one
     } finally {
-      btn.classList.remove("busy");
+      asking.delete(message.id);
     }
   };
   grow();
-  const draftKey = "draft:" + id;
-  try {
-    box.value = localStorage.getItem(draftKey) || "";
-    box.dispatchEvent(new Event("input"));
-  } catch {}
+  box.value = saved("draft:" + id) || "";
+  box.dispatchEvent(new Event("input"));
+  if (last) show(true, asking.has(last.id) ? "" : UNKNOWN);
   box.addEventListener("input", () => {
-    try {
-      localStorage.setItem(draftKey, box.value);
-    } catch {}
+    save("draft:" + id, box.value);
+    if (last && !box.value.trim() && !asking.has(last.id)) keep(null), show(false); // you gave it up
   });
   micButton(form, box, folder);
-  return { box, hide };
+  return { box, settle };
 }
 
+const micHtml = (what) => `<button type="button" class="mic" aria-label="Speak your ${what}" aria-pressed="false">${icon("mic")}${icon("stop")}</button>`;
 const composerHtml = (triggers) => `
     <form class="composer" id="form">
       <ul class="suggest" role="listbox" aria-label="Suggestions" hidden></ul>
-      <div class="triggers">${triggers.map(([t, label]) => `<button type="button" class="trig" data-insert="${esc(t)}" aria-label="${label}">${esc(t)}</button>`).join("")}<span class="mic-state" id="mic-state" role="status"></span></div>
+      <p class="unsent" id="unsent" role="alert" hidden></p>
+      <div class="triggers">${triggers.map(([t, label]) => `<button type="button" class="trig" data-insert="${esc(t)}" aria-label="${label}">${esc(t)}</button>`).join("")}<span class="mic-state" role="status"></span></div>
       <div class="input-row">
         <label for="prompt" class="sr-only">Message</label>
         <textarea id="prompt" rows="1" placeholder="Message the agent…" enterkeyhint="enter"></textarea>
-        <button type="button" class="mic" id="mic" aria-label="Speak your message" aria-pressed="false">${icon("mic")}${icon("stop")}</button>
+        ${micHtml("message")}
         <button class="send" id="send" aria-label="Send">${icon("send")}</button>
       </div>
     </form>`;
@@ -385,6 +445,7 @@ function chatView(id) {
   const msgs = document.getElementById("msgs");
   let commands = null;
   let cwd = "";
+  const back = "back:" + id; // saved: what Stop gave back. It is still in Neovim's prompt, until the next message, also after leaving
   // kept once the agent's are in: a new chat's arrive a few seconds after it connects
   const loadCommands = async () => {
     const c = commands || (await api(`chat/${id}/commands`));
@@ -392,9 +453,10 @@ function chatView(id) {
     return c;
   };
   const filter = (list, q) => list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()));
-  const { box } = composer(document.getElementById("form"), {
+  const folder = () => base(cwd);
+  const { box, settle } = composer(document.getElementById("form"), {
     id,
-    folder: () => base(cwd),
+    folder,
     sources: {
       "/": async (q) => filter((await loadCommands()).agent, q),
       "\\": async (q) => filter((await loadCommands()).neovim, q),
@@ -415,11 +477,12 @@ function chatView(id) {
         return "";
       }
     },
-    async onSend(text) {
-      const { result } = await api(`chat/${id}/send`, { text });
+    async onSend(text, message) {
+      const { result } = await api(`chat/${id}/send`, { text, back: saved(back) }, message);
+      if (["ok", "queued"].includes(result)) save(back, "");
       if (result === "queued") return toast("Queued: it's sent when the agent finishes");
       if (result === "ok") return;
-      const why = { busy: "The agent is running tools: send again in a moment", loading: "Wait until the session has loaded", gone: "This chat was closed in Neovim" };
+      const why = { busy: "The agent is running tools: send again in a moment", loading: "Wait until the session has loaded", gone: "This chat was closed in Neovim", refused: "CodeCompanion didn't take it: Neovim may say why" };
       throw new Error(why[result] || result);
     },
   });
@@ -436,7 +499,8 @@ function chatView(id) {
       document.getElementById("title").textContent = c.title || "New session";
       Object.assign(document.getElementById("agent"), { textContent: `${c.agent} · ${base(c.cwd)}`, style: `color:${color}` });
       showStatus(c);
-      showAsk(id, c.popup);
+      settle(c.sent);
+      showAsk(id, c.popup, folder);
       if (c.popup) document.getElementById("answer").hidden = true; // the card is the answer
       // while it works, a message is queued (as in Neovim) and shown over the message box
       box.placeholder = c.working ? "Queue a message for when it finishes…" : "Message the agent…";
@@ -450,10 +514,11 @@ function chatView(id) {
         queued.innerHTML = `<span class="queued-label">${count}, sent when ${esc(c.agent)} finishes</span>${list.map((q) => `<span class="queued-text">${esc(q)}</span>`).join("")}`;
       }
       const shown = c.messages.filter((m) => m.text);
+      const lost = c.down && shown.at(-1)?.role === "user" ? `<p class="unsent">${esc(c.agent)} isn't running and didn't answer this: send it again</p>` : "";
       const html =
         shown
           .map((m) => (m.role === "user" ? `<div class="msg user">${esc(m.text)}</div>` : `<div class="msg llm"><span class="who" style="color:${color}">${esc(c.agent)}</span>${md(m.text)}</div>`))
-          .join("") || (c.loading ? `<div class="empty"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><p>Loading the session…</p></div>` : "");
+          .join("") + lost || (c.loading ? `<div class="empty"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><p>Loading the session…</p></div>` : "");
       if (html !== last) {
         const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
         msgs.querySelector(".enter")?.classList.remove("enter");
@@ -473,7 +538,14 @@ function chatView(id) {
   // {}: a body makes api() POST, which the server wants for actions
   document.getElementById("stop").onclick = () =>
     api(`chat/${id}/stop`, {})
-      .then(({ result }) => toast(result === "ok" ? "Stopped" : "This chat was closed in Neovim", { error: result !== "ok" }))
+      .then(({ result, queued }) => {
+        if (queued) {
+          save(back, queued);
+          box.value = box.value ? `${queued}\n\n${box.value}` : queued;
+          box.dispatchEvent(new Event("input"));
+        }
+        toast(result !== "ok" ? "This chat was closed in Neovim" : queued ? "Stopped: what was queued is in the message box again" : "Stopped", { error: result !== "ok" });
+      })
       .catch((e) => toast(e.message, { error: true }));
   document.getElementById("to-term").onclick = () => openInTerminal(`chat/${id}/focus`);
   // the popup's card answers it here. Without one, look again (the popup may have just opened);
@@ -484,7 +556,7 @@ function chatView(id) {
       try {
         const c = await api("chat/" + id);
         showStatus(c);
-        showAsk(id, c.popup);
+        showAsk(id, c.popup, folder);
       } catch {}
     }
     if (!ask.hidden) return ask.querySelector("button, textarea")?.focus();
@@ -515,10 +587,12 @@ function patch(el, html) {
 // Neovim's open popup (an approval, an agent's question, a choice) as a card over the message box:
 // a button per choice, or a text box. Redrawn only when another popup opens, so typing survives polls.
 let askShown = null;
-function showAsk(id, p) {
+function showAsk(id, p, folder) {
   const ask = document.getElementById("ask");
   const key = p ? `${id}:${p.id}` : null;
   if (key === askShown) return;
+  if (ask.querySelector(".mic")) micOff(); // it wrote into this card
+  if (askShown) save("draft:" + askShown, "");
   askShown = key;
   ask.hidden = !p;
   if (!p) return (ask.innerHTML = "");
@@ -534,10 +608,10 @@ function showAsk(id, p) {
   const body =
     p.kind === "select"
       ? `<div class="ask-choices">${p.choices.map(choice).join("")}</div>`
-      : `<label class="sr-only" for="ask-text">Your answer</label><textarea id="ask-text" rows="2" placeholder="Your answer…">${esc(p.default || "")}</textarea>`;
+      : `<div class="input-row"><label class="sr-only" for="ask-text">Your answer</label><textarea id="ask-text" rows="2" placeholder="Your answer…"></textarea>${micHtml("answer")}</div>`;
   ask.innerHTML = `<div class="ask-head"><span class="ask-dot" aria-hidden="true"></span><h2>${esc(title)}</h2></div>
     ${question}${body}
-    <div class="ask-actions"><button type="button" class="btn" data-cancel>Cancel</button>${p.kind === "input" ? '<button type="button" class="btn primary" data-send>Send</button>' : ""}</div>`;
+    <div class="ask-actions"><span class="mic-state" role="status"></span><button type="button" class="btn" data-cancel>Cancel</button>${p.kind === "input" ? '<button type="button" class="btn primary" data-send>Send</button>' : ""}</div>`;
   const answer = async (btn, body) => {
     ask.querySelectorAll("button").forEach((b) => (b.disabled = true));
     btn.classList.add("busy");
@@ -554,9 +628,14 @@ function showAsk(id, p) {
     }
   };
   ask.querySelectorAll(".choice").forEach((b) => (b.onclick = () => answer(b, { index: Number(b.dataset.index) })));
-  ask.querySelector("[data-cancel]").onclick = (e) => answer(e.currentTarget, {});
+  const box = ask.querySelector("textarea");
+  ask.querySelector("[data-cancel]").onclick = (e) => (box && micOff(), answer(e.currentTarget, {}));
+  if (!box) return;
+  box.value = saved("draft:" + key) || p.default || "";
+  box.oninput = () => save("draft:" + key, box.value);
+  micButton(ask, box, folder);
   const send = ask.querySelector("[data-send]");
-  if (send) send.onclick = () => answer(send, { text: document.getElementById("ask-text").value });
+  send.onclick = () => (micOff(), answer(send, { text: box.value })); // off first, as in composer()
 }
 
 // The bar over the message box: working (Stop) or waiting on you (Answer).
@@ -1004,14 +1083,14 @@ function cliView(id) {
     });
   };
   let cwd = "";
-  composer(document.getElementById("form"), {
+  const { settle } = composer(document.getElementById("form"), {
     id,
     folder: () => base(cwd),
     // the CLI shows its own "/" menu in the terminal; "@" files come from the pane's folder
     sources: { "@": async (q) => fileItems(await api(`pane/${id}/files?q=${encodeURIComponent(q)}`)) },
     pick: (trigger, item) => `@${item.name} `,
-    async onSend(text) {
-      const { result } = await api(`pane/${id}/send`, { text });
+    async onSend(text, message) {
+      const { result } = await api(`pane/${id}/send`, { text }, message);
       if (result !== "waiting") return;
       const anyway = await new Promise((resolve) =>
         sheet({
@@ -1022,7 +1101,7 @@ function cliView(id) {
         }),
       );
       if (!anyway) return false;
-      await api(`pane/${id}/send`, { text, anyway: true });
+      await api(`pane/${id}/send`, { text, anyway: true }, message);
     },
   });
   (async () => {
@@ -1046,6 +1125,7 @@ function cliView(id) {
       document.getElementById("title").textContent = a.title || "New session";
       Object.assign(document.getElementById("agent"), { textContent: `${a.agent} · CLI · ${base(a.cwd)}`, style: `color:${color}` });
       showStatus(a);
+      settle(a.sent);
       failing = false;
     } catch (e) {
       if (!here()) return;
@@ -1065,8 +1145,9 @@ const TERM_OPTS = {
   fontSize: 12,
   theme: { background: "#16161e", foreground: "#c0caf5", cursor: "#c0caf5", selectionBackground: "#283457" },
 };
-// xterm measures the cell size once: the fonts must be in before a terminal opens
-const fontsReady = () => Promise.all(['12px "JetBrains Mono"', '12px "Nerd Symbols"'].map((f) => document.fonts.load(f).catch(() => {})));
+// xterm.js runs after this file (see index.html). It measures the cell size once: the fonts must be in before a terminal opens
+const scripts = new Promise((resolve) => addEventListener("DOMContentLoaded", resolve));
+const termReady = () => Promise.all([scripts, ...['12px "JetBrains Mono"', '12px "Nerd Symbols"'].map((f) => document.fonts.load(f).catch(() => {}))]);
 
 // Swipes scroll: as mouse-wheel events while the terminal reports the mouse (tmux with `mouse on`
 // does; it scrolls the pane's history or passes them to the program under the finger, as a wheel
@@ -1145,7 +1226,7 @@ const sendTo = (sock, msg) => sock?.readyState === 1 && sock.send(JSON.stringify
 
 // A terminal of its own in el, a tmux client of session; close() detaches it.
 async function attachTerm(el, session) {
-  await fontsReady();
+  await termReady();
   const t = new Terminal(TERM_OPTS);
   const f = new FitAddon.FitAddon();
   t.loadAddon(f);
@@ -1193,7 +1274,7 @@ async function termView() {
     </div>`;
   const el = document.getElementById("term");
   if (!term) {
-    await fontsReady();
+    await termReady();
     if (!el.isConnected) return; // left the tab meanwhile (or left and came back: that visit opens it)
     term = new Terminal(TERM_OPTS);
     fit = new FitAddon.FitAddon();
