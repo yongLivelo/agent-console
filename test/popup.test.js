@@ -73,6 +73,25 @@ end
 out.approval = cancel({ { label = "Accept", callback = print }, { label = "Cancel", callback = print } })
 out.question = cancel({ { label = "Yes" }, { label = "Cancel" } })
 
+-- a long question in full, in codecompanion-agents' float: not on a popup that opens over it
+local function float(text)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { text })
+  return vim.api.nvim_open_win(buf, false, { relative = "editor", row = 1, col = 1, width = 9, height = 1, border = "single", title = " Question " })
+end
+local win = float("Delete the backups?")
+vim.ui.select({ "Yes" }, { prompt = "Delete…" }, record)
+out.full = { hook().question }
+vim.ui.input({ prompt = "Enter the URL: " }, record)
+table.insert(out.full, hook().question)
+answer(hook().id, vim.NIL, vim.NIL)
+table.insert(out.full, hook().question)
+answer(hook().id, 1, vim.NIL)
+vim.api.nvim_win_close(win, true)
+float("And the logs?") -- the next question's own
+vim.ui.select({ "Yes" }, { prompt = "And…" }, record)
+table.insert(out.full, hook().question)
+
 -- something replaces vim.ui.select (snacks loading late): the next look wraps it again
 vim.ui.select = fake("select")
 hook()
@@ -106,6 +125,7 @@ test("the phone sees Neovim's open popup and answers it once", () => {
     assert.deepEqual(out.typed, ["{}", '{ \'Ünï "q"\' }']);
     assert.deepEqual(out.approval, ["Cancel", 2]);
     assert.deepEqual(out.question, ["closed"]);
+    assert.deepEqual(out.full, ["Delete the backups?", "", "Delete the backups?", "And the logs?"]);
     assert.equal(out.rewrapped, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

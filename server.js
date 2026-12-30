@@ -65,6 +65,8 @@ local function find(bufnr)
   end
 end
 local function working(c) return (c.current_request or c._turn_in_progress or c.tool_orchestrator) and true or false end
+-- an approval waits for you, also after the turn: a background subagent goes on and asks then
+local function asking(c) return c.acp_permissions and c.acp_permissions.active or false end
 `;
 
 // Never require() CodeCompanion here: in a Neovim that hasn't loaded it, that would load it.
@@ -83,7 +85,7 @@ if package.loaded["codecompanion"] then
     local restored = c._loaded or c._drawing or (c._loading and c._restore_entry) or {}
     table.insert(out, {
       bufnr = c.bufnr, adapter = c.adapter and c.adapter.name or "", agent = c.adapter and c.adapter.formatted_name or "Agent",
-      title = c.title or "", cwd = conn and conn._cwd or vim.fn.getcwd(), working = working(c),
+      title = c.title or "", cwd = conn and conn._cwd or vim.fn.getcwd(), working = working(c), asking = asking(c),
       -- lost when the chat closes: the phone asks first
       unsent = typed or c._btw ~= nil or (restored.draft or "") ~= "",
       sent = c._phone_sent and c._phone_sent.last, sessionId = conn and conn.session_id or vim.NIL, empty = not (sent or typed or c._loading or (conn and conn._loaded_session)),
@@ -120,7 +122,7 @@ local cwd = conn and conn._cwd or vim.fn.getcwd()
 local down = c.adapter.type == "acp" and not (working(c) or loading or conn and conn.session_id)
 -- queued: the prompts waiting for the turn to end, sent from here or typed in Neovim; one by one as
 -- codecompanion-agents.nvim lists them (an older one: CodeCompanion's single joined text)
-return { agent = c.adapter.formatted_name, adapter = c.adapter.name, title = c.title or "", cwd = cwd, working = working(c), loading = loading, down = down, queued = c._btw and (c._queued or { c._btw }), sent = c._phone_sent and c._phone_sent.last, pane = vim.env.TMUX_PANE or "", messages = out, popup = popup() }`;
+return { agent = c.adapter.formatted_name, adapter = c.adapter.name, title = c.title or "", cwd = cwd, working = working(c), asking = asking(c), loading = loading, down = down, queued = c._btw and (c._queued or { c._btw }), sent = c._phone_sent and c._phone_sent.last, pane = vim.env.TMUX_PANE or "", messages = out, popup = popup() }`;
 
 // Type into the chat's prompt split and submit, as <C-s> would: it shows up in Neovim too. While the
 // agent works, CodeCompanion queues it instead (chat._btw, sent when the turn ends), as in Neovim.
@@ -307,7 +309,8 @@ async function stopCli(pid) {
 async function startCli(nvimPane, cwd, adapter, sessionId, title) {
   const [bin, resume] = CLIS[adapter];
   const session = await tmux("display-message", "-p", "-t", nvimPane, "#{session_name}");
-  const pane = await tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", `=${session}:`, "-c", cwd, bin, ...(sessionId ? resume(sessionId) : []));
+  // tmux expands the folder as a format: "C#Projects" opened in the home folder, and "#(…)" ran as a command. It keeps every "#" before a "[" as is
+  const pane = await tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", `=${session}:`, "-c", cwd.replace(/#+(?![#[])/g, "$&$&"), bin, ...(sessionId ? resume(sessionId) : []));
   if (sessionId) await tmux("set-option", "-p", "-t", pane, "@agent_session", sessionId).catch(() => {});
   if (title) await tmux("set-option", "-p", "-t", pane, "@agent_title", title).catch(() => {}); // until the CLI names its pane
   await sleep(1500); // a CLI that can't start (session gone, not installed) exits at once, its window too
@@ -426,7 +429,7 @@ async function cliAgent(id) {
 }
 
 // shortcut: workmux knows only that a Neovim waits on you, not which chat; its busy chats count as waiting.
-const chatStatus = (working, pane, waitingPanes, popup) => (!working ? "done" : popup || waitingPanes.has(pane) ? "waiting" : "working");
+const chatStatus = ({ working, asking }, pane, waitingPanes, popup) => (asking ? "waiting" : !working ? "done" : popup || waitingPanes.has(pane) ? "waiting" : "working");
 
 async function agents() {
   const [pids, wm] = await Promise.all([nvimPids(), workmuxAgents()]);
@@ -441,7 +444,7 @@ async function agents() {
           id: `${pids[i]}-${c.bufnr}`,
           pid: pids[i],
           pane: r.value.pane,
-          status: chatStatus(c.working, r.value.pane, waiting, r.value.popup),
+          status: chatStatus(c, r.value.pane, waiting, r.value.popup),
         })),
   );
   return [...chats, ...(await cliAgents(wm))];
@@ -807,7 +810,7 @@ async function handle(req, res) {
       const chat = await nvimLua(id.pid, READ, [id.bufnr, 40]);
       if (!chat) return send(res, 404, { error: "chat closed" });
       const waiting = new Set((await workmuxAgents()).filter((a) => a.status === "waiting").map((a) => a.pane_id));
-      return send(res, 200, { ...chat, status: chatStatus(chat.working, chat.pane, waiting, chat.popup) });
+      return send(res, 200, { ...chat, status: chatStatus(chat, chat.pane, waiting, chat.popup) });
     }
     if (req.method !== "POST") return send(res, 405, { error: "method" });
     if (m[2] === "send") {

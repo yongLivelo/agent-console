@@ -291,6 +291,29 @@ test("only a chat with nothing to lose is empty (the phone deletes it without as
   }
 });
 
+test("a chat that asks for an approval after its turn needs you: a background subagent goes on, and waits for it", { skip }, async () => {
+  const nvim = await realNvim(`${CHATS(`chat({ title = "asks", acp_permissions = { active = true } }), chat({ title = "idle", acp_permissions = { active = false } })`)}
+  for _, e in ipairs(chats) do
+    e.chat.adapter = { name = "x", formatted_name = "X" }
+    e.chat.ui.roles = { user = "Me", llm = "X" }
+    e.chat.ui.format_header = function(_, role) return "## " .. role end
+  end`);
+  try {
+    const chats = (await api("agents")).filter((a) => a.pid === String(nvim.pid));
+    assert.deepEqual(chats.map((c) => [c.title, c.status]), [["asks", "waiting"], ["idle", "done"]]);
+    assert.deepEqual(await Promise.all(chats.map(async (c) => (await api(`chat/${c.id}`)).status)), ["waiting", "done"]);
+  } finally {
+    nvim.kill("SIGKILL");
+  }
+});
+
+test("a terminal opens in its folder, also when its name has a #", { skip }, async () => {
+  await fakeNvim(13, [], { result: "ok", pane: "%1", cwd: "/p/C#Projects #(id) a##[b" });
+  fs.writeFileSync(file("tmux.log"), "");
+  await api("nvim/13/new", { agent: "claude_code", where: "terminal" });
+  assert.match(fs.readFileSync(file("tmux.log"), "utf8"), /^new-window .* -c \/p\/C##Projects ##\(id\) a##\[b claude$/m); // tmux reads "##" as "#", but not before a "["
+});
+
 test("a command's popup is a card on the phone, and only a picker is finished in Neovim", { skip }, async () => {
   // as with snacks, an input and a picker each open a float and go into it
   const nvim = await realNvim(`${CHATS("chat({})")}
@@ -414,6 +437,18 @@ test("the installed CodeCompanion still has what sending and reading a chat use"
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "## Me", "", "hi", "", "## X", "", "hello" })`, "queued");
   assert.deepEqual(chat.messages, [{ role: "user", text: "hi" }, { role: "llm", text: "hello" }]);
   assert.deepEqual([chat.queued].flat(), ["two\nlines"]);
+  const nvim = await realNvim(`vim.opt.rtp:append({ "${LAZY}/codecompanion.nvim", "${LAZY}/plenary.nvim" })
+  package.loaded["codecompanion.interactions.chat.acp.request_permission"] = { confirm = function() end }
+  local c = { bufnr = 1, ui = {}, subagents = {}, tool_calls = { acp = {} } }
+  c.acp_permissions = require("codecompanion.interactions.chat.acp.permissions").new(c)
+  c.acp_permissions:push({ is_pending = function() return true end })
+  package.loaded["codecompanion"] = {}
+  package.loaded["codecompanion.interactions.chat"] = { buf_get_chat = function() return { { chat = c } } end }`);
+  try {
+    assert.equal((await api("agents")).find((a) => a.pid === String(nvim.pid)).status, "waiting"); // for an approval, with no turn
+  } finally {
+    nvim.kill("SIGKILL");
+  }
 });
 
 // The phone's page in a headless Chrome; returns js(code), which runs code in the page and gives its result
@@ -576,6 +611,36 @@ test("a message whose answer is lost isn't sent twice, and one that didn't arriv
   } finally {
     nvim.kill("SIGKILL");
     if (page?.chrome.kill()) await once(page.chrome, "exit");
+  }
+});
+
+test("the Terminal tab opens once the PC answers, and a lost request writes nothing over a terminal", { skip: skip || (!fs.existsSync(CHROME) && "no Chrome") }, async () => {
+  const page = await openPage("agents");
+  const { js, until } = page;
+  try {
+    assert.ok(await until(`document.querySelector("#live .row, #live .empty") && globalThis.Terminal`));
+    await js(`real = fetch; list = null; fetch = async (url, opts) => {
+      if (url !== "/api/tmux") return real(url, opts);
+      asked++;
+      if (!list) throw new TypeError("Failed to fetch");
+      return new Response(JSON.stringify(list));
+    };
+    opened = 0;
+    openSocket = (t, session) => (opened++, { readyState: 1, url: "ws://pc/term?session=" + session, send() {}, close() {} });
+    screen = () => { let s = ""; for (let i = 0; i < term.rows; i++) s += term.buffer.active.getLine(i).translateToString(true); return s; };
+    asked = 0; termSession = "main"; location.hash = "term"; 0`); // as the chat's terminal button does
+    assert.ok(await until(`term && screen().includes("Desktop unreachable.")`));
+    assert.equal(await js(`opened`), 0);
+    await js(`list = [{ name: "main", windows: [] }]; 0`);
+    assert.ok(await until(`opened === 1`));
+    await js(`term.reset(); list = null; asked = 0; 0`);
+    assert.ok(await until(`asked >= 2`));
+    assert.equal(await js(`new Promise((r) => term.write("", () => r(screen())))`), "");
+    await js(`list = []; 0`);
+    assert.ok(await until(`screen().includes("No tmux sessions on the desktop.")`));
+    assert.equal(await js(`opened`), 1);
+  } finally {
+    if (page.chrome.kill()) await once(page.chrome, "exit");
   }
 });
 

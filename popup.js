@@ -6,11 +6,14 @@
 export const POPUP = `
 local S = _G.__agent_console or { seq = 0 }
 _G.__agent_console = S
-local function question_float() -- codecompanion-agents shows a long question in full in this float
+-- codecompanion-agents shows a long question in full in this float. It belongs to the first popup that
+-- finds it: another one opened meanwhile (a "\\" command's) isn't about that question
+local function question_float()
   for _, w in ipairs(vim.api.nvim_list_wins()) do
     local cfg = vim.api.nvim_win_get_config(w)
     local t = type(cfg.title) == "table" and cfg.title[1] and cfg.title[1][1] or cfg.title
-    if cfg.relative ~= "" and t == " Question " then
+    if cfg.relative ~= "" and t == " Question " and w ~= S.question_win then
+      S.question_win = w
       return table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, -1, false), "\\n")
     end
   end

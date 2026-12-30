@@ -13,6 +13,24 @@ test("needs you when an agent starts waiting, finished when it goes done", () =>
   assert.deepEqual(kinds(alertsFor(last, [{ id: "a", status: "done" }], 8000)), []);
 });
 
+test("an approval asked after the turn needs you, and answering it is no finished turn", () => {
+  const last = new Map();
+  const at = (status, working, now) => kinds(alertsFor(last, [{ id: "a", status, working }], now));
+  at("done", false, 0);
+  assert.deepEqual(at("waiting", false, 5000), ["a waiting"]);
+  assert.deepEqual(at("waiting", false, 10000), []);
+  assert.deepEqual(at("done", false, 15000), []);
+  // a turn that ends while its approval is still open did finish
+  at("working", true, 40000);
+  assert.deepEqual(at("waiting", true, 45000), ["a waiting"]);
+  assert.deepEqual(at("waiting", false, 50000), []);
+  assert.deepEqual(at("done", false, 55000), ["a done"]);
+  // as does one that starts while such an approval waits
+  at("waiting", false, 80000);
+  at("waiting", true, 85000);
+  assert.deepEqual(at("done", false, 90000), ["a done"]);
+});
+
 test("nothing for agents already there when the server starts", () => {
   assert.deepEqual(kinds(alertsFor(new Map(), [{ id: "a", status: "waiting" }, { id: "b", status: "done" }], 0)), []);
 });

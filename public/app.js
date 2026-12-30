@@ -1251,7 +1251,7 @@ async function attachTerm(el, session) {
 }
 
 // The Terminal tab: one terminal kept across visits, a tmux client of the chosen session.
-let term, fit, ws, termSession, ctrlArmed = false, noSessions = false;
+let term, fit, ws, termSession, ctrlArmed = false, told = ""; // why there is no terminal, as last written on it
 const send = (d) => sendTo(ws, { t: "in", d });
 
 function connect() {
@@ -1304,16 +1304,20 @@ async function termView() {
   document.getElementById("kbd").onclick = () => term.focus();
 
   const sel = document.getElementById("session");
+  let opened = false; // in this visit: by the first list that comes, which can be a later poll's
   const refresh = async () => {
-    const list = await api("tmux").catch(() => []);
+    const list = await api("tmux").catch(() => null);
     if (!sel.isConnected) return; // left the tab meanwhile
-    if (!list.length) {
-      if (!noSessions) term.write("\r\nNo tmux sessions on the desktop.\r\n"); // once, not every poll
-      noSessions = true;
+    if (!list?.length) {
+      // a lost request says nothing about the sessions: nothing is written over a terminal that works
+      const why = list ? "No tmux sessions on the desktop." : ws?.readyState === 1 ? "" : "Desktop unreachable.";
+      if (why && why !== told) term.write(`\r\n${why}\r\n`), (told = why); // once, not every poll
       return;
     }
-    noSessions = false;
+    told = "";
     if (!list.some((s) => s.name === termSession)) (termSession = list[0].name), connect(); // renamed or ended: show the one now named
+    else if (!opened && (!(ws?.readyState <= 1) || new URL(ws.url).searchParams.get("session") !== termSession)) connect();
+    opened = true;
     const opts = list.map((s) => `<option${s.name === termSession ? " selected" : ""}>${esc(s.name)}</option>`).join("");
     if (sel.dataset.opts !== opts) sel.innerHTML = sel.dataset.opts = opts; // a rebuild every poll would close it while you pick
     const s = list.find((x) => x.name === termSession);
@@ -1321,7 +1325,6 @@ async function termView() {
       .map((w) => `<button class="chip-btn${w.active ? " on" : ""}" data-i="${w.index}" aria-pressed="${w.active}">${w.index} ${esc(w.name)}</button>`)
       .join("");
     document.querySelectorAll(".chip-btn").forEach((c) => (c.onclick = () => api("tmux/select", { session: termSession, index: Number(c.dataset.i) }).then(refresh, (e) => toast(e.message, { error: true }))));
-    return true;
   };
   sel.onchange = () => ((termSession = sel.value), connect(), refresh());
   document.getElementById("kill").onclick = () =>
@@ -1330,9 +1333,8 @@ async function termView() {
       termSession = null;
       refresh();
     });
-  const listed = await refresh();
+  await refresh();
   if (!el.isConnected) return; // left the tab meanwhile: the next view's poll must stay
-  if (listed && (!(ws?.readyState <= 1) || new URL(ws.url).searchParams.get("session") !== termSession)) connect();
   poll(refresh, 3000);
 }
 

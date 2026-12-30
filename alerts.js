@@ -1,5 +1,6 @@
 // Which alerts a new look at the agents calls for: an agent that starts waiting needs you, one that
-// goes from working or waiting to done has finished. last (id -> { status, seen }) remembers each
+// goes from working or waiting to done has finished; not a chat that began to wait with no turn
+// running (a background subagent's approval: idle). last (id -> { status, idle, seen }) remembers each
 // agent's status; an agent gone for a minute is forgotten: tmux reuses pane ids after a restart, and
 // a new agent must not inherit an old one's status. Not sooner: a busy Neovim misses a check now and
 // then, and its chats must keep their status across it.
@@ -14,9 +15,9 @@ const alertKey = (a, kind) => `${kind === "waiting" && a.kind === "nvim" ? "nvim
 export function alertsFor(last, list, now, sent = new Map()) {
   const alerts = [];
   for (const a of list) {
-    const prev = last.get(a.id)?.status;
+    const { status: prev, idle } = last.get(a.id) ?? {};
     const kind =
-      a.status === "waiting" && prev && prev !== "waiting" ? "waiting" : a.status === "done" && (prev === "working" || prev === "waiting") ? "done" : null;
+      a.status === "waiting" && prev && prev !== "waiting" ? "waiting" : a.status === "done" && !idle && (prev === "working" || prev === "waiting") ? "done" : null;
     const key = kind && alertKey(a, kind);
     const repeat = kind && now - (sent.get(key) ?? -Infinity) < REPEAT_MS;
     if (kind && !repeat) {
@@ -25,7 +26,7 @@ export function alertsFor(last, list, now, sent = new Map()) {
     }
     const late =
       repeat && kind === "waiting" && !list.some((b) => b !== a && b.status === "waiting" && last.get(b.id)?.status === "waiting" && alertKey(b, kind) === key);
-    last.set(a.id, { status: late ? "working" : a.status, seen: now });
+    last.set(a.id, { status: late ? "working" : a.status, idle: a.working === false && (prev === "done" || idle === true), seen: now });
   }
   for (const [id, { seen }] of last) if (now - seen > 60000) last.delete(id);
   for (const [key, at] of sent) if (now - at >= REPEAT_MS) sent.delete(key);
